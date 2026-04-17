@@ -1,0 +1,447 @@
+---
+title: "Prometheus Query API: Instant, Range, and Exemplars"
+description: "Complete reference for the PromQL query endpoints: instant queries, range queries, exemplar queries, query formatting, and expression result formats."
+---
+
+The Prometheus query API lets you evaluate PromQL expressions against stored time series data. You can evaluate an expression at a single point in time, over a range of time steps, or retrieve OpenMetrics exemplars linked to a metric. All query endpoints accept both `GET` and `POST`; use `POST` with `Content-Type: application/x-www-form-urlencoded` when your query string is large enough to approach server-side URL length limits.
+
+<Note>
+  Query timeouts default to the value of the `-query.timeout` server flag and cannot be set higher than that value via the API. Long-running queries may be aborted and will return a `503 Service Unavailable` response.
+</Note>
+
+---
+
+## Instant query
+
+Evaluates a PromQL expression at a single point in time.
+
+```
+GET  /api/v1/query
+POST /api/v1/query
+```
+
+### Parameters
+
+<ParamField query="query" type="string" required>
+  Prometheus expression query string.
+</ParamField>
+
+<ParamField query="time" type="rfc3339 | unix_timestamp">
+  Evaluation timestamp. Defaults to the current server time when omitted.
+</ParamField>
+
+<ParamField query="timeout" type="duration">
+  Evaluation timeout. Optional. Defaults to and is capped by the value of the `-query.timeout` flag.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of returned series. Does not affect scalars or strings, but truncates the number of series for matrices and vectors. `0` means disabled. Optional.
+</ParamField>
+
+<ParamField query="lookback_delta" type="duration | float">
+  Override the lookback period for this query only. Accepts a duration string or a float number of seconds. Optional.
+</ParamField>
+
+<ParamField query="stats" type="string">
+  Include query statistics in the response. Set to `all` to include detailed statistics. Optional.
+</ParamField>
+
+### Response
+
+<ResponseField name="status" type="string" required>
+  `"success"` or `"error"`.
+</ResponseField>
+
+<ResponseField name="data" type="object" required>
+  <Expandable title="properties">
+    <ResponseField name="resultType" type="string" required>
+      One of `"matrix"`, `"vector"`, `"scalar"`, or `"string"`. Determines the shape of `result`.
+    </ResponseField>
+    <ResponseField name="result" type="any" required>
+      The query result. Shape depends on `resultType`. See [Result formats](#result-formats) below.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Example
+
+<CodeGroup>
+
+```bash GET request
+curl 'http://localhost:9090/api/v1/query?query=up&time=2015-07-01T20:10:51.781Z'
+```
+
+```bash POST request
+curl -X POST http://localhost:9090/api/v1/query \
+  --data-urlencode 'query=up' \
+  --data-urlencode 'time=2015-07-01T20:10:51.781Z'
+```
+
+</CodeGroup>
+
+```json
+{
+   "status" : "success",
+   "data" : {
+      "resultType" : "vector",
+      "result" : [
+         {
+            "metric" : {
+               "__name__" : "up",
+               "job" : "prometheus",
+               "instance" : "localhost:9090"
+            },
+            "value": [ 1435781451.781, "1" ]
+         },
+         {
+            "metric" : {
+               "__name__" : "up",
+               "job" : "node",
+               "instance" : "localhost:9100"
+            },
+            "value" : [ 1435781451.781, "0" ]
+         }
+      ]
+   }
+}
+```
+
+---
+
+## Range query
+
+Evaluates a PromQL expression over a range of time at regular step intervals.
+
+```
+GET  /api/v1/query_range
+POST /api/v1/query_range
+```
+
+### Parameters
+
+<ParamField query="query" type="string" required>
+  Prometheus expression query string.
+</ParamField>
+
+<ParamField query="start" type="rfc3339 | unix_timestamp" required>
+  Start timestamp, inclusive.
+</ParamField>
+
+<ParamField query="end" type="rfc3339 | unix_timestamp" required>
+  End timestamp, inclusive.
+</ParamField>
+
+<ParamField query="step" type="duration | float" required>
+  Query resolution step width in duration format or float number of seconds. For example, `15s` or `60`.
+</ParamField>
+
+<ParamField query="timeout" type="duration">
+  Evaluation timeout. Optional. Defaults to and is capped by the value of the `-query.timeout` flag.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of returned series. Optional. `0` means disabled.
+</ParamField>
+
+<ParamField query="lookback_delta" type="duration | float">
+  Override the lookback period for this query only. Accepts a duration string or a float number of seconds. Optional.
+</ParamField>
+
+<ParamField query="stats" type="string">
+  Include query statistics in the response. Set to `all` for detailed statistics. Optional.
+</ParamField>
+
+### Response
+
+<ResponseField name="status" type="string" required>
+  `"success"` or `"error"`.
+</ResponseField>
+
+<ResponseField name="data" type="object" required>
+  <Expandable title="properties">
+    <ResponseField name="resultType" type="string" required>
+      Always `"matrix"` for range queries.
+    </ResponseField>
+    <ResponseField name="result" type="array" required>
+      Array of time series. Each element contains a `metric` label set and a `values` array of `[unix_timestamp, sample_value]` pairs. See [Range vectors](#range-vectors) below.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Example
+
+The following evaluates `up` over a 30-second window with 15-second resolution:
+
+<CodeGroup>
+
+```bash GET request
+curl 'http://localhost:9090/api/v1/query_range?query=up&start=2015-07-01T20:10:30.781Z&end=2015-07-01T20:11:00.781Z&step=15s'
+```
+
+```bash POST request
+curl -X POST http://localhost:9090/api/v1/query_range \
+  --data-urlencode 'query=up' \
+  --data-urlencode 'start=2015-07-01T20:10:30.781Z' \
+  --data-urlencode 'end=2015-07-01T20:11:00.781Z' \
+  --data-urlencode 'step=15s'
+```
+
+</CodeGroup>
+
+```json
+{
+   "status" : "success",
+   "data" : {
+      "resultType" : "matrix",
+      "result" : [
+         {
+            "metric" : {
+               "__name__" : "up",
+               "job" : "prometheus",
+               "instance" : "localhost:9090"
+            },
+            "values" : [
+               [ 1435781430.781, "1" ],
+               [ 1435781445.781, "1" ],
+               [ 1435781460.781, "1" ]
+            ]
+         },
+         {
+            "metric" : {
+               "__name__" : "up",
+               "job" : "node",
+               "instance" : "localhost:9091"
+            },
+            "values" : [
+               [ 1435781430.781, "0" ],
+               [ 1435781445.781, "0" ],
+               [ 1435781460.781, "1" ]
+            ]
+         }
+      ]
+   }
+}
+```
+
+---
+
+## Exemplars query
+
+Returns a list of exemplars for a valid PromQL query over a specific time range.
+
+<Note>
+  This endpoint is **experimental** and may change in future Prometheus releases.
+</Note>
+
+```
+GET  /api/v1/query_exemplars
+POST /api/v1/query_exemplars
+```
+
+### Parameters
+
+<ParamField query="query" type="string" required>
+  Prometheus expression query string.
+</ParamField>
+
+<ParamField query="start" type="rfc3339 | unix_timestamp" required>
+  Start timestamp.
+</ParamField>
+
+<ParamField query="end" type="rfc3339 | unix_timestamp" required>
+  End timestamp.
+</ParamField>
+
+### Response
+
+<ResponseField name="data" type="array" required>
+  Array of objects, each containing a series label set and its associated exemplars.
+  <Expandable title="properties">
+    <ResponseField name="seriesLabels" type="object" required>
+      Label set identifying the time series.
+    </ResponseField>
+    <ResponseField name="exemplars" type="array" required>
+      Array of exemplar objects.
+      <Expandable title="exemplar properties">
+        <ResponseField name="labels" type="object">
+          Labels attached to the exemplar, e.g. `{"trace_id": "EpTxMJ40fUus7aGY"}`.
+        </ResponseField>
+        <ResponseField name="value" type="string" required>
+          The numeric value of the exemplar as a quoted string.
+        </ResponseField>
+        <ResponseField name="timestamp" type="number" required>
+          Unix timestamp of the exemplar observation.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Example
+
+```bash
+curl -g 'http://localhost:9090/api/v1/query_exemplars?query=test_exemplar_metric_total&start=2020-09-14T15:22:25.479Z&end=2020-09-14T15:23:25.479Z'
+```
+
+```json
+{
+    "status": "success",
+    "data": [
+        {
+            "seriesLabels": {
+                "__name__": "test_exemplar_metric_total",
+                "instance": "localhost:8090",
+                "job": "prometheus",
+                "service": "bar"
+            },
+            "exemplars": [
+                {
+                    "labels": {
+                        "trace_id": "EpTxMJ40fUus7aGY"
+                    },
+                    "value": "6",
+                    "timestamp": 1600096945.479
+                }
+            ]
+        },
+        {
+            "seriesLabels": {
+                "__name__": "test_exemplar_metric_total",
+                "instance": "localhost:8090",
+                "job": "prometheus",
+                "service": "foo"
+            },
+            "exemplars": [
+                {
+                    "labels": {
+                        "trace_id": "Olp9XHlq763ccsfa"
+                    },
+                    "value": "19",
+                    "timestamp": 1600096955.479
+                },
+                {
+                    "labels": {
+                        "trace_id": "hCtjygkIHwAN9vs4"
+                    },
+                    "value": "20",
+                    "timestamp": 1600096965.489
+                }
+            ]
+        }
+    ]
+}
+```
+
+---
+
+## Format query
+
+Returns a prettified (human-readable) version of a PromQL expression. Comments are removed in the formatted output.
+
+```
+GET  /api/v1/format_query
+POST /api/v1/format_query
+```
+
+### Parameters
+
+<ParamField query="query" type="string" required>
+  Prometheus expression query string.
+</ParamField>
+
+### Example
+
+```bash
+curl 'http://localhost:9090/api/v1/format_query?query=foo/bar'
+```
+
+```json
+{
+   "status" : "success",
+   "data" : "foo / bar"
+}
+```
+
+---
+
+## Result formats
+
+Expression queries may return results in the following formats depending on the value of `resultType` in the response.
+
+<AccordionGroup>
+  <Accordion title="Range vectors (resultType: matrix)">
+    Returned when the expression produces a range vector. Each element has a `metric` label set and a `values` array of `[unix_timestamp, sample_value]` pairs. If native histograms are present, a `histograms` array may also appear alongside or instead of `values`.
+
+    ```json
+    [
+      {
+        "metric": { "<label_name>": "<label_value>", "..." : "..." },
+        "values": [ [ 1435781430.781, "1" ], [ 1435781445.781, "1" ] ],
+        "histograms": [ [ 1435781460.781, { "count": "...", "sum": "...", "buckets": [] } ] ]
+      }
+    ]
+    ```
+
+    For a given timestamp there will be only one sample: either a float value or a histogram. Series are returned sorted by `metric`. Functions such as `sort` and `sort_by_label` have no effect on range vectors.
+  </Accordion>
+
+  <Accordion title="Instant vectors (resultType: vector)">
+    Returned when the expression produces an instant vector. Each element has a `metric` label set and either a `value` or `histogram` key (never both) for the single evaluation timestamp.
+
+    ```json
+    [
+      {
+        "metric": { "<label_name>": "<label_value>", "..." : "..." },
+        "value": [ 1435781451.781, "1" ]
+      }
+    ]
+    ```
+
+    Series are not guaranteed to be in any particular order unless a sorting function is applied.
+  </Accordion>
+
+  <Accordion title="Scalars (resultType: scalar)">
+    A single numeric value with its timestamp:
+
+    ```json
+    [ 1435781451.781, "42" ]
+    ```
+  </Accordion>
+
+  <Accordion title="Strings (resultType: string)">
+    A single string value with its timestamp:
+
+    ```json
+    [ 1435781451.781, "my string" ]
+    ```
+  </Accordion>
+
+  <Accordion title="Native histograms">
+    When native histograms appear in the result, the `<histogram>` placeholder is:
+
+    ```json
+    {
+      "count": "<count_of_observations>",
+      "sum": "<sum_of_observations>",
+      "buckets": [
+        [ "<boundary_rule>", "<left_boundary>", "<right_boundary>", "<count_in_bucket>" ]
+      ]
+    }
+    ```
+
+    The `boundary_rule` integer encodes bucket openness:
+
+    | Value | Meaning |
+    |-------|---------|
+    | `0` | Open left (left exclusive, right inclusive) |
+    | `1` | Open right (left inclusive, right exclusive) |
+    | `2` | Open both (both exclusive) |
+    | `3` | Closed both (both inclusive) |
+
+    Positive buckets use open-left, negative buckets use open-right, and the zero bucket uses closed-both.
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+  JSON does not support special float values such as `NaN`, `Inf`, and `-Inf`. Prometheus transfers all sample values as quoted JSON strings rather than raw numbers to preserve these special values.
+</Tip>

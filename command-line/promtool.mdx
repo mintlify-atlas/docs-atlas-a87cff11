@@ -1,0 +1,618 @@
+---
+title: "promtool: complete subcommands and flags reference"
+description: "Complete reference for every promtool subcommand—check, query, debug, push, test, tsdb, and promql—with flags, arguments, and usage examples."
+---
+
+`promtool` is the official command-line utility for the Prometheus monitoring system. It lets you validate configuration files and rule files, run ad-hoc PromQL queries against a live server, fetch debug information, push test metrics, run unit tests for recording and alerting rules, inspect and manipulate TSDB data, and format PromQL expressions. The tool ships alongside the Prometheus server binary.
+
+## Global flags
+
+| Flag | Description |
+| --- | --- |
+| `-h`, `--help` | Show context-sensitive help. Also try `--help-long` and `--help-man`. |
+| `--version` | Show application version. |
+| `--experimental` | Enable experimental commands (required for the `promql` subcommand group). |
+| `--enable-feature` | Comma-separated PromQL feature names to enable. Valid options: `promql-experimental-functions`, `promql-delayed-name-removal`, `promql-duration-expr`, `promql-extended-range-selectors`. |
+
+---
+
+<AccordionGroup>
+
+  <Accordion title="check — validate configuration and metrics">
+
+    The `check` command group validates Prometheus configuration files, rule files, web configuration files, and raw metrics. It can also query the health and readiness endpoints of a running server.
+
+    **Shared flag**
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--query.lookback-delta` | `5m` | The server's maximum query lookback duration, used when checking rules. |
+
+    ---
+
+    **`promtool check config`**
+
+    Check whether one or more configuration files are valid.
+
+    ```bash
+    promtool check config prometheus.yml
+    promtool check config --agent prometheus-agent.yml
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--syntax-only` | — | Check syntax only; skip file and content validation referenced by the config. |
+    | `--lint` | `duplicate-rules` | Linting checks to apply to rules and scrape configs. Options: `all`, `duplicate-rules`, `none`, `too-long-scrape-interval`. |
+    | `--lint-fatal` | `false` | Cause lint errors to exit with code 3 instead of 0. |
+    | `--ignore-unknown-fields` | `false` | Ignore unknown fields in rule groups. Useful for rule files extended with custom metadata. |
+    | `--agent` | — | Validate the config file for Prometheus in agent mode. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `config-files` | Yes | One or more configuration files to check. |
+
+    ---
+
+    **`promtool check rules`**
+
+    Check whether rule files are valid.
+
+    ```bash
+    promtool check rules rules/*.yml
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--lint` | `duplicate-rules` | Linting checks to apply. Options: `all`, `duplicate-rules`, `none`. |
+    | `--lint-fatal` | `false` | Cause lint errors to exit with code 3. |
+    | `--ignore-unknown-fields` | `false` | Ignore unknown fields in rule files. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `rule-files` | No | Rule files to check. Reads from stdin if not specified. |
+
+    ---
+
+    **`promtool check metrics`**
+
+    Lint Prometheus metrics passed over stdin for consistency and correctness. Optionally performs cardinality analysis.
+
+    ```bash
+    cat metrics.prom | promtool check metrics
+    curl -s http://localhost:9090/metrics | promtool check metrics --extended
+    curl -s http://localhost:9100/metrics | promtool check metrics --extended --lint=none
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--extended` | — | Print extended information about metric cardinality. |
+    | `--lint` | `all` | Linting checks to apply. Options: `all`, `none`. |
+
+    ---
+
+    **`promtool check web-config`**
+
+    Check whether web configuration files (TLS/auth) are valid.
+
+    ```bash
+    promtool check web-config web-config.yml
+    ```
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `web-config-files` | Yes | One or more web config files to check. |
+
+    ---
+
+    **`promtool check healthy`**
+
+    Check whether a Prometheus server is healthy (returns HTTP 200 from `/-/healthy`).
+
+    ```bash
+    promtool check healthy --url=http://localhost:9090
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--http.config.file` | — | HTTP client configuration file for auth/TLS. |
+    | `--url` | `http://localhost:9090` | URL of the Prometheus server. |
+
+    ---
+
+    **`promtool check ready`**
+
+    Check whether a Prometheus server is ready to serve traffic (returns HTTP 200 from `/-/ready`).
+
+    ```bash
+    promtool check ready --url=http://localhost:9090
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--http.config.file` | — | HTTP client configuration file for auth/TLS. |
+    | `--url` | `http://localhost:9090` | URL of the Prometheus server. |
+
+    ---
+
+    **`promtool check service-discovery`**
+
+    Perform service discovery for a given job and report the discovered targets, including the effect of relabeling.
+
+    ```bash
+    promtool check service-discovery prometheus.yml my-job
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--timeout` | `30s` | Time to wait for discovery results. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `config-file` | Yes | The Prometheus configuration file. |
+    | `job` | Yes | The job name to run service discovery for. |
+
+  </Accordion>
+
+  <Accordion title="query — run PromQL queries against a server">
+
+    The `query` command group runs PromQL queries and series/label lookups against a live Prometheus server.
+
+    **Shared flags**
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `-o`, `--format` | `promql` | Output format. |
+    | `--http.config.file` | — | HTTP client configuration file for auth/TLS. |
+
+    ---
+
+    **`promtool query instant`**
+
+    Run an instant query and return the result at a single point in time.
+
+    ```bash
+    promtool query instant http://localhost:9090 'up'
+    promtool query instant --time=2024-01-01T00:00:00Z http://localhost:9090 'rate(http_requests_total[5m])'
+    ```
+
+    | Flag | Description |
+    | --- | --- |
+    | `--time` | Query evaluation time (RFC3339 or Unix timestamp). Defaults to now. |
+    | `--header` | Extra HTTP headers to send to the server. Can be specified multiple times. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `server` | Yes | Prometheus server URL. |
+    | `expr` | Yes | PromQL query expression. |
+
+    ---
+
+    **`promtool query range`**
+
+    Run a range query and return results over a time window.
+
+    ```bash
+    promtool query range \
+      --start=2024-01-01T00:00:00Z \
+      --end=2024-01-01T01:00:00Z \
+      --step=1m \
+      http://localhost:9090 \
+      'rate(http_requests_total[5m])'
+    ```
+
+    | Flag | Description |
+    | --- | --- |
+    | `--start` | Range start time (RFC3339 or Unix timestamp). |
+    | `--end` | Range end time (RFC3339 or Unix timestamp). |
+    | `--step` | Query step size (duration). |
+    | `--header` | Extra HTTP headers. Can be specified multiple times. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `server` | Yes | Prometheus server URL. |
+    | `expr` | Yes | PromQL query expression. |
+
+    ---
+
+    **`promtool query series`**
+
+    Find time series that match a set of label selectors.
+
+    ```bash
+    promtool query series --match='up' --match='process_cpu_seconds_total' http://localhost:9090
+    ```
+
+    | Flag | Description |
+    | --- | --- |
+    | `--match` | Series selector. Can be specified multiple times. |
+    | `--start` | Start time (RFC3339 or Unix timestamp). |
+    | `--end` | End time (RFC3339 or Unix timestamp). |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `server` | Yes | Prometheus server URL. |
+
+    ---
+
+    **`promtool query labels`**
+
+    Return all label values for a given label name, optionally filtered by series selectors.
+
+    ```bash
+    promtool query labels http://localhost:9090 job
+    ```
+
+    | Flag | Description |
+    | --- | --- |
+    | `--start` | Start time (RFC3339 or Unix timestamp). |
+    | `--end` | End time (RFC3339 or Unix timestamp). |
+    | `--match` | Series selector. Can be specified multiple times. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `server` | Yes | Prometheus server URL. |
+    | `name` | Yes | Label name to list values for. |
+
+    ---
+
+    **`promtool query analyze`**
+
+    Run queries against a Prometheus server to analyze the usage pattern of specific metrics (currently supports histogram metrics).
+
+    ```bash
+    promtool query analyze --server=http://localhost:9090 --type=histogram --match='http_request_duration_seconds'
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--server` | — | Prometheus server URL. |
+    | `--type` | — | Type of metric to analyze (e.g., `histogram`). |
+    | `--duration` | `1h` | Time frame to analyze. |
+    | `--time` | now | Query evaluation time (RFC3339 or Unix timestamp). |
+    | `--match` | — | Series selector. Can be specified multiple times. |
+
+  </Accordion>
+
+  <Accordion title="debug — fetch diagnostic information">
+
+    The `debug` command group downloads diagnostic data from a running Prometheus server for offline inspection or filing a bug report.
+
+    ---
+
+    **`promtool debug pprof`**
+
+    Fetch profiling data (pprof files) from the server.
+
+    ```bash
+    promtool debug pprof http://localhost:9090
+    ```
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `server` | Yes | Prometheus server URL. |
+
+    ---
+
+    **`promtool debug metrics`**
+
+    Fetch the current metrics output from the server's `/metrics` endpoint.
+
+    ```bash
+    promtool debug metrics http://localhost:9090
+    ```
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `server` | Yes | Prometheus server URL. |
+
+    ---
+
+    **`promtool debug all`**
+
+    Fetch all available debug information (pprof, metrics, and more) in a single call.
+
+    ```bash
+    promtool debug all http://localhost:9090
+    ```
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `server` | Yes | Prometheus server URL. |
+
+  </Accordion>
+
+  <Accordion title="push — push metrics to a remote write endpoint">
+
+    The `push` command group sends metrics to a Prometheus remote write endpoint. This is intended for testing purposes.
+
+    **Shared flag**
+
+    | Flag | Description |
+    | --- | --- |
+    | `--http.config.file` | HTTP client configuration file for auth/TLS. |
+
+    ---
+
+    **`promtool push metrics`**
+
+    Push metrics from files (or stdin) to a remote write URL.
+
+    ```bash
+    # Push from a file
+    promtool push metrics http://localhost:9090/api/v1/write metrics.prom
+
+    # Push from stdin
+    cat metrics.prom | promtool push metrics http://localhost:9090/api/v1/write
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--label` | `job=promtool` | Label to attach to pushed metrics. Can be specified multiple times. |
+    | `--timeout` | `30s` | Time to wait for the push to complete. |
+    | `--header` | — | Extra HTTP headers to include in the remote write request. |
+    | `--protobuf_message` | `prometheus.WriteRequest` | Protobuf message format to use. Options: `prometheus.WriteRequest`, `io.prometheus.write.v2.Request`. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `remote-write-url` | Yes | Target remote write URL. |
+    | `metric-files` | No | Metric files to push. Reads from stdin if not specified. |
+
+    <Warning>
+      `promtool push metrics` is intended for testing only. Do not use it to populate production Prometheus instances with synthetic data.
+    </Warning>
+
+  </Accordion>
+
+  <Accordion title="test — run unit tests for rules">
+
+    The `test` command group runs unit tests for recording rules and alerting rules.
+
+    **Shared flag**
+
+    | Flag | Description |
+    | --- | --- |
+    | `--junit` | File path to write JUnit XML test results. |
+
+    ---
+
+    **`promtool test rules`**
+
+    Run unit tests defined in test files against your recording and alerting rules.
+
+    ```bash
+    promtool test rules tests/rules_test.yml
+    promtool test rules --run=MyAlertTest tests/*.yml
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--run` | — | Run only test groups whose names match this regular expression. Can be specified multiple times. |
+    | `--debug` | `false` | Enable unit test debugging output. |
+    | `--diff` | `false` | [Experimental] Print a colored diff between expected and received output. |
+    | `--ignore-unknown-fields` | `false` | Ignore unknown fields in test files. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `test-rule-file` | Yes | Unit test file(s) to run. |
+
+  </Accordion>
+
+  <Accordion title="tsdb — inspect and manipulate TSDB data">
+
+    The `tsdb` command group provides utilities for analyzing, listing, dumping, and creating TSDB blocks. These commands operate directly on the local TSDB data directory.
+
+    ---
+
+    **`promtool tsdb bench write`**
+
+    Run a write performance benchmark against TSDB.
+
+    ```bash
+    promtool tsdb bench write --metrics=10000 --scrapes=3000
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--out` | `benchout` | Output path for benchmark results. |
+    | `--metrics` | `10000` | Number of metrics to read. |
+    | `--scrapes` | `3000` | Number of scrapes to simulate. |
+
+    | Argument | Default | Description |
+    | --- | --- | --- |
+    | `file` | `../../tsdb/testdata/20kseries.json` | Input file with sample data. |
+
+    ---
+
+    **`promtool tsdb analyze`**
+
+    Analyze churn, label pair cardinality, and compaction efficiency for a TSDB database or specific block.
+
+    ```bash
+    promtool tsdb analyze /var/lib/prometheus
+    promtool tsdb analyze --extended --limit=50 /var/lib/prometheus
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--limit` | `20` | Number of items to show in each list. |
+    | `--extended` | — | Run extended analysis. |
+    | `--match` | — | Series selector to limit the analysis. Only one set of matchers is supported. |
+
+    | Argument | Default | Description |
+    | --- | --- | --- |
+    | `db path` | `data/` | Path to the TSDB database directory. |
+    | `block id` | (last block) | ID of a specific block to analyze. |
+
+    ---
+
+    **`promtool tsdb list`**
+
+    List all TSDB blocks in a database directory.
+
+    ```bash
+    promtool tsdb list --human-readable /var/lib/prometheus
+    ```
+
+    | Flag | Description |
+    | --- | --- |
+    | `-r`, `--human-readable` | Print sizes and durations in human-readable form. |
+
+    | Argument | Default | Description |
+    | --- | --- | --- |
+    | `db path` | `data/` | Path to the TSDB database directory. |
+
+    ---
+
+    **`promtool tsdb dump`**
+
+    Dump series and samples from a TSDB to stdout.
+
+    ```bash
+    promtool tsdb dump /var/lib/prometheus
+    promtool tsdb dump --match='job="node"' --format=seriesjson /var/lib/prometheus
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--sandbox-dir-root` | (db path) | Root directory for a temporary sandbox used during WAL replay. Cleaned up after the command exits. |
+    | `--min-time` | `-9223372036854775808` | Minimum timestamp to dump (milliseconds since Unix epoch). |
+    | `--max-time` | `9223372036854775807` | Maximum timestamp to dump (milliseconds since Unix epoch). |
+    | `--match` | `{__name__=~'(?s:.*)'}` | Series selector. Can be specified multiple times. |
+    | `--format` | `prom` | Output format: `prom` (default) or `seriesjson`. |
+
+    | Argument | Default | Description |
+    | --- | --- | --- |
+    | `db path` | `data/` | Path to the TSDB database directory. |
+
+    ---
+
+    **`promtool tsdb dump-openmetrics`** [Experimental]
+
+    Dump samples from a TSDB in OpenMetrics text format. Native histograms and staleness markers are excluded because they have no representation in OpenMetrics.
+
+    ```bash
+    promtool tsdb dump-openmetrics /var/lib/prometheus
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--sandbox-dir-root` | (db path) | Root directory for a temporary sandbox during WAL replay. |
+    | `--min-time` | `-9223372036854775808` | Minimum timestamp (ms since Unix epoch). |
+    | `--max-time` | `9223372036854775807` | Maximum timestamp (ms since Unix epoch). |
+    | `--match` | `{__name__=~'(?s:.*)'}` | Series selector. Can be specified multiple times. |
+
+    | Argument | Default | Description |
+    | --- | --- | --- |
+    | `db path` | `data/` | Path to the TSDB database directory. |
+
+    ---
+
+    **`promtool tsdb create-blocks-from openmetrics`** [Experimental]
+
+    Import samples from an OpenMetrics file and produce TSDB blocks.
+
+    ```bash
+    promtool tsdb create-blocks-from openmetrics input.prom /var/lib/prometheus
+    ```
+
+    | Flag | Description |
+    | --- | --- |
+    | `--label` | Label to attach to all imported metrics. Can be specified multiple times. Example: `--label=env=prod`. |
+    | `-r`, `--human-readable` | Print human-readable output. |
+    | `-q`, `--quiet` | Suppress output listing created blocks. |
+
+    | Argument | Required | Default | Description |
+    | --- | --- | --- | --- |
+    | `input file` | Yes | — | OpenMetrics file to read samples from. |
+    | `output directory` | No | `data/` | Directory for the generated TSDB blocks. |
+
+    ---
+
+    **`promtool tsdb create-blocks-from rules`**
+
+    Backfill data for new recording rules by querying a live Prometheus server and writing the results as TSDB blocks.
+
+    ```bash
+    promtool tsdb create-blocks-from rules \
+      --url=http://localhost:9090 \
+      --start=2024-01-01T00:00:00Z \
+      --end=2024-01-02T00:00:00Z \
+      rules/recording_rules.yml
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `--http.config.file` | — | HTTP client configuration file for auth/TLS. |
+    | `--url` | `http://localhost:9090` | URL of the Prometheus API to read data from. |
+    | `--start` | — | Start time for backfilling (RFC3339 or Unix timestamp). Required. |
+    | `--end` | 3 hours ago | End time for backfilling (RFC3339 or Unix timestamp). |
+    | `--output-dir` | `data/` | Directory for the generated TSDB blocks. |
+    | `--eval-interval` | `60s` | Evaluation interval to use when no interval is set in the rule file. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `rule-files` | Yes | One or more recording rule files to backfill. Alerting rules are ignored. |
+
+  </Accordion>
+
+  <Accordion title="promql — format and edit PromQL queries (experimental)">
+
+    The `promql` command group provides PromQL formatting and label-matcher editing utilities. These commands require the `--experimental` global flag.
+
+    <Note>
+      Pass `--experimental` before the `promql` subcommand: `promtool --experimental promql format 'up'`
+    </Note>
+
+    ---
+
+    **`promtool promql format`**
+
+    Format a PromQL expression to a canonical pretty-printed form.
+
+    ```bash
+    promtool --experimental promql format 'sum(rate(http_requests_total[5m]))by(job)'
+    ```
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `query` | Yes | PromQL query to format. |
+
+    ---
+
+    **`promtool promql label-matchers set`**
+
+    Set (add or replace) a label matcher in a PromQL query.
+
+    ```bash
+    promtool --experimental promql label-matchers set 'up{job="prometheus"}' env production
+    promtool --experimental promql label-matchers set -t '=~' 'up' job 'prom.*'
+    ```
+
+    | Flag | Default | Description |
+    | --- | --- | --- |
+    | `-t`, `--type` | `=` | Matcher type to set. Options: `=`, `!=`, `=~`, `!~`. |
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `query` | Yes | PromQL query to modify. |
+    | `name` | Yes | Label name of the matcher to set. |
+    | `value` | Yes | Label value for the matcher. |
+
+    ---
+
+    **`promtool promql label-matchers delete`**
+
+    Delete all matchers for a given label name from a PromQL query.
+
+    ```bash
+    promtool --experimental promql label-matchers delete 'up{job="prometheus",env="prod"}' env
+    ```
+
+    | Argument | Required | Description |
+    | --- | --- | --- |
+    | `query` | Yes | PromQL query to modify. |
+    | `name` | Yes | Label name whose matchers should be deleted. |
+
+  </Accordion>
+
+</AccordionGroup>

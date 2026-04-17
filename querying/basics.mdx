@@ -1,0 +1,234 @@
+---
+title: "PromQL Language Basics: Data Types and Time Selectors"
+description: "Understand PromQL data types, instant and range vector selectors, label matchers, offset and @ modifiers, subqueries, and time duration syntax."
+---
+
+PromQL (Prometheus Query Language) is a functional query language that lets you select and aggregate time series data in real time. When you send a query to Prometheus, it can be an **instant query** evaluated at a single point in time, or a **range query** evaluated at equally-spaced steps between a start and end time. PromQL works identically in both cases — a range query is simply an instant query run multiple times at different timestamps. In the Prometheus UI, the "Table" tab executes instant queries and the "Graph" tab executes range queries.
+
+## Expression language data types
+
+Every PromQL expression evaluates to one of four types:
+
+| Type | Description |
+|------|-------------|
+| **Instant vector** | A set of time series, each with a single sample sharing the same timestamp |
+| **Range vector** | A set of time series, each with a range of data points over time |
+| **Scalar** | A simple numeric floating-point value |
+| **String** | A simple string value (currently unused) |
+
+For instant queries, any of the four types are valid as the root of an expression. Range queries only support scalar-typed and instant-vector-typed expressions.
+
+<Note>
+Both vectors and time series may contain a mix of float samples and histogram samples. The term "histogram sample" in PromQL documentation always refers to a **native histogram**. Classic histograms (with `_bucket`, `_count`, and `_sum` suffixes) contain only float samples from PromQL's perspective.
+</Note>
+
+## Samples
+
+The value of a sample returned by PromQL is either a **float** (a simple floating-point number) or a **native histogram** (which includes count, sum, and buckets). Float samples and histogram samples can each carry a counter or gauge flavor. Since histogram samples know their flavor, PromQL can emit reliable warnings about mismatched operations — for example, applying `rate()` to a gauge histogram produces an annotated warning.
+
+## Literals
+
+### String literals
+
+String literals can be written with single quotes, double quotes, or backticks. Single and double quotes support Go-style escape sequences (`\n`, `\\`, `\t`, octal `\nnn`, hex `\xnn`). Backtick strings do not parse escape sequences.
+
+```text
+"this is a string"
+'these are unescaped: \n \\ \t'
+`these are not unescaped: \n ' " \t`
+```
+
+### Float literals and time durations
+
+Scalar float values can be written as integers, decimals, hex values, `NaN`, or `Inf`:
+
+```text
+23
+-2.43
+3.4e-9
+0x8f
+-Inf
+NaN
+```
+
+Underscores may be used between digits for readability:
+
+```text
+1_000_000
+.123_456_789
+0x_53_AB_F3_82
+```
+
+Time durations are expressed by combining integer values with time unit suffixes. Supported units, from longest to shortest, are: `y` (365d), `w` (7d), `d` (24h), `h` (60m), `m` (60s), `s`, `ms`. Multiple units can be concatenated and must be ordered from longest to shortest, with each unit appearing at most once:
+
+```text
+1s      # Equivalent to 1
+2m      # Equivalent to 120
+1ms     # Equivalent to 0.001
+-2h     # Equivalent to -7200
+1h30m   # Equivalent to 5400
+12h34m56s
+54s321ms
+```
+
+<Warning>
+Floating-point numbers cannot be combined with time unit suffixes. `1.5h` and `0xABm` are not valid. `±Inf` and `NaN` also cannot be suffixed.
+</Warning>
+
+## Time series selectors
+
+### Instant vector selectors
+
+An instant vector selector returns the most recent sample at or before the query's evaluation timestamp for each matching time series. The simplest form is a bare metric name:
+
+```promql
+http_requests_total
+```
+
+You can filter by labels by appending comma-separated matchers in curly braces:
+
+```promql
+http_requests_total{job="prometheus",group="canary"}
+```
+
+#### Label matching operators
+
+| Operator | Meaning |
+|----------|---------|
+| `=` | Exactly equal to the provided string |
+| `!=` | Not equal to the provided string |
+| `=~` | Regex-matches the provided string (fully anchored) |
+| `!~` | Does not regex-match the provided string (fully anchored) |
+
+Select across multiple environments while excluding a specific HTTP method:
+
+```promql
+http_requests_total{environment=~"staging|testing|development",method!="GET"}
+```
+
+<Note>
+Label matchers that match the empty string also match time series that do not have that label set at all. A selector must either specify a metric name or at least one label matcher that does not match the empty string — `{job=~".*"}` is illegal, while `{job=~".+"}` and `{job=~".*",method="get"}` are valid.
+</Note>
+
+Label matchers can also target the internal `__name__` label to match metric names with operators other than `=`:
+
+```promql
+{__name__=~"job:.*"}
+```
+
+Multiple matchers on the same label name are all applied and must all pass. For example:
+
+```promql
+http_requests_total{replica!="rep-a",replica=~"rep.*"}
+```
+
+This matches only `http_requests_total{replica="rep-b"}`.
+
+### Range vector selectors
+
+A range vector selector appends a time duration in square brackets to an instant vector selector. It selects all samples within the specified duration back from the evaluation timestamp. The interval is left-open and right-closed.
+
+```promql
+http_requests_total{job="prometheus"}[5m]
+```
+
+Range vectors cannot be graphed directly — they are used as input to functions such as `rate()` and `delta()`.
+
+## Offset modifier
+
+The `offset` modifier shifts the evaluation time of a selector backward in time. It must immediately follow the selector:
+
+```promql
+http_requests_total offset 5m
+```
+
+```promql
+sum(http_requests_total{method="GET"} offset 5m)  # correct
+```
+
+The same works for range vectors — this returns the 5-minute rate that `http_requests_total` had one week ago:
+
+```promql
+rate(http_requests_total[5m] offset 1w)
+```
+
+A negative offset looks forward in time relative to the evaluation timestamp:
+
+```promql
+rate(http_requests_total[5m] offset -1w)
+```
+
+## @ modifier
+
+The `@` modifier pins the evaluation of a selector to a specific Unix timestamp (seconds since epoch), regardless of the query's evaluation time. It must immediately follow the selector:
+
+```promql
+http_requests_total @ 1609746000
+```
+
+```promql
+rate(http_requests_total[5m] @ 1609746000)
+```
+
+The special values `start()` and `end()` resolve to the start and end of a range query, respectively (both resolve to the evaluation time for an instant query):
+
+```promql
+http_requests_total @ start()
+rate(http_requests_total[5m] @ end())
+```
+
+The `@` modifier and `offset` modifier can be combined in either order and produce the same result:
+
+```promql
+http_requests_total @ 1609746000 offset 5m
+http_requests_total offset 5m @ 1609746000
+```
+
+## Subquery
+
+A subquery runs an instant query over a given range and resolution, returning a range vector. The resolution is optional and defaults to the global evaluation interval.
+
+**Syntax:** `<instant_query> '[' <range> ':' [<resolution>] ']' [ @ <float_literal> ] [ offset <float_literal> ]`
+
+Return the 5-minute rate of `http_requests_total` for the past 30 minutes, at 1-minute resolution:
+
+```promql
+rate(http_requests_total[5m])[30m:1m]
+```
+
+A nested subquery using the default resolution:
+
+```promql
+max_over_time(deriv(rate(distance_covered_total[5s])[30s:5s])[10m:])
+```
+
+<Warning>
+Avoid unnecessary subqueries — they add computation overhead. Use them only when you genuinely need to apply a function that requires a range vector to the result of another instant-vector expression.
+</Warning>
+
+## Staleness and lookback
+
+When Prometheus evaluates a query, it selects time series samples independently of when those samples were actually collected. For each relevant time series at each evaluation timestamp, it uses the most recent sample within the **lookback period** (5 minutes by default, configurable via `--query.lookback-delta`). If no sample falls within that window, the time series is considered stale and is excluded from the result.
+
+When a target stops exporting a time series, Prometheus marks it stale. The series then disappears from graphs at the time of its last collected sample.
+
+## Comments
+
+PromQL supports single-line comments starting with `#`:
+
+```promql
+# This is a comment
+http_requests_total  # inline comment
+```
+
+## Regular expressions
+
+All regular expressions in PromQL use [RE2 syntax](https://github.com/google/re2/wiki/Syntax) and are **fully anchored** — `env=~"foo"` is treated as `env=~"^foo$"`.
+
+## Operators and functions
+
+PromQL provides a full set of binary arithmetic, comparison, and logical operators, as well as aggregation operators. See the [Operators](/querying/operators) page for details. A rich library of built-in functions is described on the [Functions](/querying/functions) page.
+
+<Tip>
+When building queries over unknown data, start in the Prometheus "Table" tab (instant query) to inspect the result set before switching to "Graph" mode. A bare metric name like `api_http_requests_total` can expand to thousands of time series. If a query is too slow to graph ad-hoc, pre-record it with a recording rule.
+</Tip>

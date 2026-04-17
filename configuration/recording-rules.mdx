@@ -1,0 +1,248 @@
+---
+title: "Recording Rules: Precompute PromQL Expressions"
+description: "Define recording rules in Prometheus to precompute expensive PromQL expressions, speed up dashboards, and persist results as new time series."
+---
+
+Recording rules let you precompute frequently needed or computationally expensive PromQL expressions and store their results as new time series. When a dashboard or alert needs to evaluate the same expression repeatedly, querying the precomputed result is significantly faster than re-running the full expression each time. Recording rules are evaluated at a configurable interval and stored like any other scraped metric.
+
+## How rule files are loaded
+
+Rule files are referenced in `prometheus.yml` using the `rule_files` key, which accepts a list of file glob patterns. All matching files are read and their rules evaluated at the global `evaluation_interval` unless a group overrides it.
+
+```yaml
+# prometheus.yml
+global:
+  evaluation_interval: 1m
+
+rule_files:
+  - "rules/recording_rules.yml"
+  - "rules/*.yml"
+```
+
+<Note>
+  Rule files are reloaded whenever a configuration reload is triggered (via `SIGHUP` or the `/-/reload` endpoint). Changes are only applied if all rule files are syntactically valid.
+</Note>
+
+## Rule file format
+
+Rule files use YAML. All rules are organized into named groups. Rules within a group are run sequentially at the same evaluation time.
+
+```yaml
+groups:
+  [ - <rule_group> ]
+```
+
+### Rule group structure
+
+```yaml
+# The name of the group. Must be unique within a file.
+name: <string>
+
+# How often rules in the group are evaluated.
+# Defaults to global.evaluation_interval if not set.
+[ interval: <duration> | default = global.evaluation_interval ]
+
+# Limit on the number of series a recording rule can produce.
+# 0 means no limit.
+[ limit: <int> | default = 0 ]
+
+# Offset the rule evaluation timestamp into the past to ensure
+# underlying metrics have been received.
+[ query_offset: <duration> | default = global.rule_query_offset ]
+
+# Labels to add or overwrite before storing results.
+# Labels defined on individual rules take precedence.
+labels:
+  [ <labelname>: <labelvalue> ]
+
+rules:
+  [ - <rule> ... ]
+```
+
+### Recording rule syntax
+
+```yaml
+# The name of the time series to output to. Must be a valid metric name.
+record: <string>
+
+# The PromQL expression to evaluate. Results are stored with the metric
+# name given by 'record'.
+expr: <string>
+
+# Labels to add or overwrite before storing the result.
+labels:
+  [ <labelname>: <labelvalue> ]
+```
+
+## Example recording rules
+
+The following example shows a complete rule file with a recording rule that precomputes per-status-code HTTP request totals for the Prometheus process itself:
+
+```yaml
+groups:
+  - name: example
+    rules:
+    - record: code:prometheus_http_requests_total:sum
+      expr: sum by (code) (prometheus_http_requests_total)
+```
+
+A more comprehensive example showing multiple rules in a group:
+
+```yaml
+groups:
+  - name: node_rules
+    interval: 2m
+    rules:
+      # Precompute per-instance CPU idle ratio
+      - record: instance:node_cpu_idle:ratio
+        expr: >
+          avg without(cpu, mode) (
+            rate(node_cpu_seconds_total{mode="idle"}[5m])
+          )
+
+      # Precompute per-instance memory available ratio
+      - record: instance:node_memory_available:ratio
+        expr: >
+          node_memory_MemAvailable_bytes
+          / node_memory_MemTotal_bytes
+```
+
+## Naming conventions
+
+Recording rule names should follow the format `level:metric:operations` to convey what the result represents:
+
+- **level** — the aggregation level of the result, such as `instance`, `job`, or `cluster`
+- **metric** — the base metric name being operated on
+- **operations** — the list of operations applied, such as `rate5m`, `sum`, or `ratio`
+
+<Tip>
+  Following the `level:metric:operations` naming convention makes recording rules self-documenting. Colons (`:`) are reserved in Prometheus metric naming for recording rules, distinguishing them from raw scraped metrics.
+</Tip>
+
+## Syntax-checking rules
+
+Before loading rules into a running server, you can validate them with `promtool`:
+
+```bash
+promtool check rules /path/to/example.rules.yml
+```
+
+When the file is syntactically valid, `promtool` prints a textual representation of the parsed rules to standard output and exits with status `0`. If there are syntax errors or invalid arguments, it prints an error message to standard error and exits with status `1`.
+
+<Note>
+  The `promtool` binary is included in the Prometheus archive available on the project's download page.
+</Note>
+
+## Unit testing rules
+
+Prometheus supports unit testing rule files with `promtool test rules`. Tests are defined in a YAML test file that specifies input time series, expected alert firings, and expected PromQL expression results.
+
+<Steps>
+  <Step title="Create a test file">
+    Write a test file referencing your rules file and defining input series:
+
+    ```yaml
+    # test.yml
+    rule_files:
+      - alerts.yml
+
+    evaluation_interval: 1m
+
+    tests:
+      - interval: 1m
+        input_series:
+          - series: 'up{job="prometheus", instance="localhost:9090"}'
+            values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+          - series: 'up{job="node_exporter", instance="localhost:9100"}'
+            values: '1+0x6 0 0 0 0 0 0 0 0'
+        alert_rule_test:
+          - eval_time: 10m
+            alertname: InstanceDown
+            exp_alerts:
+              - exp_labels:
+                    severity: page
+                    instance: localhost:9090
+                    job: prometheus
+                exp_annotations:
+                    summary: "Instance localhost:9090 down"
+                    description: "localhost:9090 of job prometheus has been down for more than 5 minutes."
+    ```
+  </Step>
+
+  <Step title="Run the tests">
+    ```bash
+    # Test a single file
+    ./promtool test rules test.yml
+
+    # Test multiple files
+    ./promtool test rules test1.yml test2.yml test3.yml
+    ```
+  </Step>
+</Steps>
+
+### Test file structure
+
+```yaml
+# List of rule files to consider. Globs are supported.
+rule_files:
+  [ - <file_name> ]
+
+[ evaluation_interval: <duration> | default = 1m ]
+
+# Set true to slightly weaken floating point comparisons
+# (effectively ignores differences in the last bit of the mantissa).
+[ fuzzy_compare: <boolean> | default = false ]
+
+# Order in which rule groups are evaluated at each evaluation time.
+group_eval_order:
+  [ - <group_name> ]
+
+tests:
+  [ - <test_group> ]
+```
+
+### Test group structure
+
+```yaml
+[ interval: <duration> | default = evaluation_interval ]
+input_series:
+  [ - <series> ]
+
+[ name: <string> ]
+
+# Start timestamp for the test group (Unix timestamp or RFC3339 string).
+# Default is 0 (Unix epoch).
+[ start_timestamp: <int> | <rfc3339_string> | default = 0 ]
+
+alert_rule_test:
+  [ - <alert_test_case> ]
+
+promql_expr_test:
+  [ - <promql_test_case> ]
+
+external_labels:
+  [ <labelname>: <string> ... ]
+
+[ external_url: <string> ]
+```
+
+## Slow evaluation and missed iterations
+
+If a rule group has not finished evaluating before its next scheduled evaluation starts, the next evaluation is skipped. Subsequent evaluations continue to be skipped until the in-progress evaluation completes or times out, resulting in a gap in the recorded metric. The `rule_group_iterations_missed_total` metric tracks how many iterations were skipped for each group.
+
+<Warning>
+  Gaps in recording rule output caused by slow evaluation may affect alert expressions that depend on those metrics. Monitor `rule_group_iterations_missed_total` and consider increasing `evaluation_interval` or simplifying expensive expressions.
+</Warning>
+
+## Limiting series output
+
+A limit on the number of series a recording rule can produce can be configured at the group level using the `limit` field. When the limit is exceeded, all series produced by the rule are discarded and the event is recorded as an evaluation error.
+
+```yaml
+groups:
+  - name: limited_group
+    limit: 1000
+    rules:
+      - record: job:requests:rate5m
+        expr: rate(http_requests_total[5m])
+```

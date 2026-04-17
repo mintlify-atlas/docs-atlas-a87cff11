@@ -1,0 +1,83 @@
+---
+title: "Federation: Scaling Prometheus Across Environments"
+description: "Use federation to pull selected time series between Prometheus servers, enabling hierarchical aggregation and cross-service monitoring."
+---
+
+Federation allows a Prometheus server to scrape selected time series from another Prometheus server. This makes it possible to build monitoring topologies that span multiple data centers, teams, or services — without requiring every Prometheus instance to scrape every target globally.
+
+## Use cases
+
+Federation is commonly used in two patterns:
+
+<CardGroup cols={2}>
+  <Card title="Hierarchical federation" icon="sitemap">
+    Scales Prometheus to environments with tens of data centers and millions of nodes. Higher-level servers collect aggregated time series from many subordinated servers, providing both a global aggregate view and detailed local views.
+  </Card>
+  <Card title="Cross-service federation" icon="arrows-left-right">
+    Pulls selected metrics from one service's Prometheus into another. Enables alerting and queries against both datasets within a single server, without requiring a shared global scrape configuration.
+  </Card>
+</CardGroup>
+
+## Hierarchical federation
+
+In hierarchical federation the topology resembles a tree. For example, a setup might consist of many per-datacenter Prometheus servers that collect data in high detail (instance-level drill-down), and a set of global Prometheus servers which collect and store only aggregated data (job-level drill-down) from those local servers.
+
+```mermaid
+graph TD
+  G[Global Prometheus] --> DC1[Datacenter 1 Prometheus]
+  G --> DC2[Datacenter 2 Prometheus]
+  G --> DC3[Datacenter 3 Prometheus]
+  DC1 --> T1[Targets]
+  DC2 --> T2[Targets]
+  DC3 --> T3[Targets]
+```
+
+The global server scrapes only pre-aggregated recording rule outputs from each datacenter server, keeping the global server's cardinality manageable while the per-datacenter servers retain full instance-level detail.
+
+## Cross-service federation
+
+In cross-service federation, a Prometheus server for one service is configured to scrape selected data from another service's Prometheus server. This enables alerting and queries against both datasets within a single server.
+
+For example, a cluster scheduler running multiple services might expose resource usage information (memory, CPU) about service instances. A service running on that cluster exposes only application-specific metrics. These two sets of metrics are typically scraped by separate Prometheus servers. With federation, the service-level Prometheus can pull in the cluster resource usage metrics about its specific service from the cluster Prometheus, so both sets of metrics can be used within that one server.
+
+## Configuring federation
+
+On any Prometheus server, the `/federate` endpoint exposes the current value for a selected set of time series. At least one `match[]` URL parameter must be specified to select the series to expose. Each `match[]` argument must be an [instant vector selector](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors) such as `up` or `{job="api-server"}`. If multiple `match[]` parameters are provided, the union of all matched series is selected.
+
+To federate metrics from one server into another, configure the destination Prometheus server to scrape from the `/federate` endpoint of the source server:
+
+```yaml
+scrape_configs:
+  - job_name: 'federate'
+    scrape_interval: 15s
+
+    honor_labels: true
+    metrics_path: '/federate'
+
+    params:
+      'match[]':
+        - '{job="prometheus"}'
+        - '{__name__=~"job:.*"}'
+
+    static_configs:
+      - targets:
+        - 'source-prometheus-1:9090'
+        - 'source-prometheus-2:9090'
+        - 'source-prometheus-3:9090'
+```
+
+This configuration federates any series with the label `job="prometheus"` or a metric name starting with `job:` from the three source Prometheus servers into the scraping Prometheus.
+
+<Note>
+  The `honor_labels: true` option is required to prevent the scraping Prometheus from overwriting labels already set by the source server. Without it, labels like `job` and `instance` from the original targets would be replaced with values from the federation scrape job.
+</Note>
+
+<Tip>
+  The `match[]` parameter supports the full instant vector selector syntax. Use recording rules with a `job:` prefix naming convention on subordinated servers so that higher-level servers can easily select all pre-aggregated series with `{__name__=~"job:.*"}`.
+</Tip>
+
+## Native histograms in federation
+
+To scrape native histograms via federation, the scraping Prometheus server must set `scrape_native_histograms: true` in its scrape config, which enables the protobuf format for scraping.
+
+When the federated metrics contain a mix of different sample types (floats of any flavor, counter histograms, or gauge histograms) for the same metric name, the federation payload contains multiple metric families with the same name but different types. For technical reasons, float samples are always federated as `untyped`, while histogram samples are federated with their full type information. Technically this violates the rules of the protobuf exposition format, but Prometheus is nonetheless able to ingest all metrics correctly.

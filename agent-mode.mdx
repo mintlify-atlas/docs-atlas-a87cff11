@@ -1,0 +1,119 @@
+---
+title: "Prometheus Agent Mode: Lightweight Scraping and Remote Write"
+description: "Run Prometheus in Agent mode to scrape targets and forward metrics via Remote Write without local storage, querying, or alerting overhead."
+---
+
+Prometheus Agent Mode is an operational mode built into the standard Prometheus binary that optimizes Prometheus for the remote write use case. It uses the same scraping APIs, semantics, configuration, and service discovery mechanisms as a normal Prometheus server, but disables local storage (TSDB), querying, alerting, and rule evaluation — replacing them with a customized WAL designed solely for efficient forwarding of metrics to remote locations.
+
+Agent mode is a drop-in replacement for Prometheus when your goal is to forward metrics to a remote Prometheus server, Thanos, or any other Remote Write-compatible backend rather than query or alert locally.
+
+## How it differs from server mode
+
+<CardGroup cols={2}>
+  <Card title="Agent mode" icon="paper-plane">
+    Scrapes targets, buffers samples in a customized WAL, and forwards them to one or more Remote Write endpoints. No local TSDB, no PromQL queries, no alerting rules, no recording rules.
+  </Card>
+  <Card title="Server mode" icon="server">
+    Scrapes targets, stores data in a local TSDB, evaluates alerting and recording rules, answers PromQL queries, and optionally forwards data via remote write.
+  </Card>
+</CardGroup>
+
+## Benefits of agent mode
+
+<AccordionGroup>
+  <Accordion title="Improved resource efficiency">
+    The customized Agent TSDB WAL removes data immediately after successful writes to the remote endpoint. If the remote endpoint is unreachable, data is persisted temporarily on disk until the endpoint comes back online (up to a two-hour buffer, similar to non-agent Prometheus).
+
+    Because there is no need to build chunks of data in memory or maintain a full index for querying purposes, Agent mode uses a fraction of the resources a normal Prometheus server would use for the same scrape volume.
+  </Accordion>
+
+  <Accordion title="Horizontal scalability for ingestion">
+    Agent mode enables easier horizontal scalability for metric ingestion. Multiple Agent instances can scrape disjoint sets of targets and all forward to the same central backend, distributing the scrape load without any single Prometheus server becoming a bottleneck.
+  </Accordion>
+
+  <Accordion title="Separation of concerns">
+    Streaming data from scraper agents to a central location enables Global View use cases. It supports a separation of concerns useful when different teams manage applications versus the observability pipeline — application teams run agents close to their services, while a central team manages the storage and querying backend.
+  </Accordion>
+</AccordionGroup>
+
+## Downsides of agent mode
+
+<Warning>
+  Agent mode disables several core Prometheus features. Make sure your use case does not depend on them before deploying agents exclusively.
+</Warning>
+
+- **No local queries.** You cannot query the local Prometheus Agent instance with PromQL.
+- **No recording rules.** You cannot pre-summarize data before sending it to remote write. Rules must be evaluated by the remote system.
+- **No alerting.** All alerting must be done by the remote system (for example, a central Prometheus server or Thanos Ruler).
+
+## Enabling agent mode
+
+Use the `--agent` flag when starting the Prometheus binary:
+
+```bash
+prometheus --agent
+```
+
+The full help output shows which flags apply to each mode:
+
+```
+usage: prometheus [<flags>]
+
+The Prometheus monitoring server
+
+Flags:
+  -h, --help                     Show context-sensitive help (also try --help-long and --help-man).
+      (... other flags)
+      --storage.tsdb.path="data/"
+                                 Base path for metrics storage. Use with server mode only.
+      --storage.agent.path="data-agent/"
+                                 Base path for metrics storage. Use with agent mode only.
+      (... other flags)
+      --[no-]agent               Run Prometheus in 'Agent mode'.
+```
+
+Flags marked "Use with server mode only" are not applicable in agent mode. Flags with no such annotation are shared between both modes.
+
+## Agent-specific storage flag
+
+| Flag | Default | Description |
+|---|---|---|
+| `--storage.agent.path` | `data-agent/` | Base path for the Agent WAL storage. Use only with agent mode. |
+
+The corresponding server-mode flag `--storage.tsdb.path` is not used in agent mode.
+
+## Web UI in agent mode
+
+Agent mode exposes a web UI on port 9095 with disabled query capabilities. The UI still shows build info, configuration, targets, and service discovery information — the same as a normal Prometheus server — making it straightforward to inspect what the agent is scraping and its current configuration.
+
+## Typical use cases
+
+<Steps>
+  <Step title="Configure scrape targets and remote write">
+    Set up your Prometheus Agent with the same `scrape_configs` and `remote_write` blocks you would use in server mode. Service discovery, relabeling, and all scrape options work identically.
+
+    ```yaml
+    scrape_configs:
+      - job_name: 'my-service'
+        static_configs:
+          - targets: ['localhost:8080']
+
+    remote_write:
+      - url: 'https://central-prometheus:9090/api/v1/write'
+    ```
+  </Step>
+
+  <Step title="Start Prometheus with the --agent flag">
+    Launch the Prometheus binary with `--agent` to activate agent mode:
+
+    ```bash
+    prometheus --agent \
+      --config.file=/etc/prometheus/prometheus.yml \
+      --storage.agent.path=/var/lib/prometheus-agent
+    ```
+  </Step>
+
+  <Step title="Verify targets and forwarding in the UI">
+    Open the agent web UI (default port 9095) to confirm targets are being scraped and that remote write is successfully forwarding samples to the configured endpoint.
+  </Step>
+</Steps>

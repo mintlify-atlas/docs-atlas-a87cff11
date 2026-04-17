@@ -1,0 +1,163 @@
+---
+title: "Installing Prometheus: Binaries, Docker, and Source"
+description: "Install Prometheus using precompiled binaries, Docker images, source builds, or configuration management tools like Ansible and Chef."
+---
+
+Prometheus provides several installation paths to suit different environments and workflows. The recommended approach for most users is to download a precompiled binary from the official download page, which gives you a tested, production-ready release with no build toolchain required.
+
+<Tabs>
+  <Tab title="Precompiled binaries">
+    Precompiled binaries for released versions are available in the [download section](https://prometheus.io/download) on [prometheus.io](https://prometheus.io). Using the latest production release binary is the recommended way to install Prometheus.
+
+    <Steps>
+      <Step title="Download the release">
+        Go to [prometheus.io/download](https://prometheus.io/download) and select the binary for your operating system and architecture.
+      </Step>
+      <Step title="Extract the archive">
+        ```bash
+        tar xvfz prometheus-*.tar.gz
+        cd prometheus-*
+        ```
+      </Step>
+      <Step title="Run Prometheus">
+        ```bash
+        ./prometheus --config.file=prometheus.yml
+        ```
+
+        Prometheus will be available at `http://localhost:9090`.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Docker">
+    All Prometheus services are available as Docker images on [Quay.io](https://quay.io/repository/prometheus/prometheus) and [Docker Hub](https://hub.docker.com/r/prom/prometheus/).
+
+    <Steps>
+      <Step title="Run a basic container">
+        Start Prometheus with the default sample configuration:
+
+        ```bash
+        docker run -p 9090:9090 prom/prometheus
+        ```
+
+        Prometheus is now reachable at `http://localhost:9090`.
+      </Step>
+      <Step title="Mount a custom configuration file">
+        To use your own `prometheus.yml`, bind-mount it from the host:
+
+        ```bash
+        docker run \
+            -p 9090:9090 \
+            -v /path/to/prometheus.yml:/etc/prometheus/prometheus.yml \
+            prom/prometheus
+        ```
+
+        Or bind-mount the entire configuration directory onto `/etc/prometheus`:
+
+        ```bash
+        docker run \
+            -p 9090:9090 \
+            -v /path/to/config:/etc/prometheus \
+            prom/prometheus
+        ```
+      </Step>
+      <Step title="Add persistent storage">
+        Prometheus stores data in `/prometheus` inside the container. Without persistent storage, data is lost when the container restarts. Use a named volume for production deployments:
+
+        ```bash
+        # Create persistent volume for your data
+        docker volume create prometheus-data
+        # Start Prometheus container
+        docker run \
+            -p 9090:9090 \
+            -v /path/to/prometheus.yml:/etc/prometheus/prometheus.yml \
+            -v prometheus-data:/prometheus \
+            prom/prometheus
+        ```
+
+        <Warning>
+          For production deployments, always use a [named volume](https://docs.docker.com/storage/volumes/) so that your metrics data survives container restarts and upgrades.
+        </Warning>
+      </Step>
+      <Step title="Build a custom image (optional)">
+        If you want to bake the configuration into the image rather than managing a bind-mount, create a `Dockerfile` alongside your `prometheus.yml`:
+
+        ```dockerfile
+        FROM prom/prometheus
+        ADD prometheus.yml /etc/prometheus/
+        ```
+
+        Then build and run it:
+
+        ```bash
+        docker build -t my-prometheus .
+        docker run -p 9090:9090 my-prometheus
+        ```
+
+        <Tip>
+          Baking configuration into the image works well when the configuration is static and consistent across all environments.
+        </Tip>
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="From source">
+    To build Prometheus from source, you need Go (version specified in `go.mod` or greater), NodeJS (version specified in `.nvmrc` or greater), and npm 10 or greater.
+
+    <Steps>
+      <Step title="Clone the repository">
+        ```bash
+        git clone https://github.com/prometheus/prometheus.git
+        cd prometheus
+        ```
+      </Step>
+      <Step title="Build using go install or make">
+        You can install using the `go` tool, which places the `prometheus` and `promtool` binaries into your `GOPATH`:
+
+        ```bash
+        go install github.com/prometheus/prometheus/cmd/...
+        prometheus --config.file=your_config.yml
+        ```
+
+        <Note>
+          When using `go install`, Prometheus expects to read its web assets from local filesystem directories under `web/ui/static`. Run Prometheus from the root of the cloned repository, and build the React UI first with `make assets` if needed.
+        </Note>
+
+        Alternatively, use `make build`, which compiles the web assets into the binary so that Prometheus can be run from anywhere:
+
+        ```bash
+        make build
+        ./prometheus --config.file=your_config.yml
+        ```
+      </Step>
+    </Steps>
+
+    The `Makefile` provides several useful targets:
+
+    | Target | Description |
+    |--------|-------------|
+    | `build` | Build the `prometheus` and `promtool` binaries (includes web assets) |
+    | `test` | Run the tests |
+    | `test-short` | Run the short tests |
+    | `format` | Format the source code |
+    | `vet` | Check the source code for common errors |
+    | `assets` | Build the React UI |
+  </Tab>
+</Tabs>
+
+## Configuration management
+
+If you prefer to manage infrastructure through configuration management systems, the following third-party contributions are available:
+
+<CardGroup cols={2}>
+  <Card title="Ansible" icon="a" href="https://github.com/prometheus-community/ansible">
+    prometheus-community/ansible
+  </Card>
+  <Card title="Chef" icon="utensils" href="https://github.com/rayrod2030/chef-prometheus">
+    rayrod2030/chef-prometheus
+  </Card>
+  <Card title="Puppet" icon="p" href="https://forge.puppet.com/puppet/prometheus">
+    puppet/prometheus on Puppet Forge
+  </Card>
+  <Card title="SaltStack" icon="s" href="https://github.com/saltstack-formulas/prometheus-formula">
+    saltstack-formulas/prometheus-formula
+  </Card>
+</CardGroup>

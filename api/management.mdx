@@ -1,0 +1,193 @@
+---
+title: "Prometheus Management and Admin API Endpoints"
+description: "Reference for lifecycle endpoints (health, readiness, reload, shutdown) and admin TSDB endpoints for snapshots, series deletion, and tombstone cleanup."
+---
+
+Prometheus exposes a set of management endpoints outside the `/api/v1` prefix for health checks and server lifecycle control, as well as admin endpoints under `/api/v1/admin/tsdb` for advanced TSDB operations. The lifecycle endpoints are disabled by default and require an explicit flag to enable; the admin endpoints require a separate flag as well.
+
+---
+
+## Health check
+
+Returns `200 OK` unconditionally. Use this endpoint to determine whether the Prometheus process is running.
+
+```
+GET  /-/healthy
+HEAD /-/healthy
+```
+
+```bash
+curl http://localhost:9090/-/healthy
+```
+
+---
+
+## Readiness check
+
+Returns `200 OK` when Prometheus is ready to serve traffic and respond to queries. During startup (for example, while the WAL is being replayed) this endpoint will return a non-`200` status.
+
+```
+GET  /-/ready
+HEAD /-/ready
+```
+
+```bash
+curl http://localhost:9090/-/ready
+```
+
+<Tip>
+  Use `/-/healthy` for liveness probes and `/-/ready` for readiness probes in Kubernetes. The WAL replay endpoint at `/api/v1/status/walreplay` is available even before readiness is signaled.
+</Tip>
+
+---
+
+## Reload configuration
+
+Triggers a reload of the Prometheus configuration file and all rule files, equivalent to sending `SIGHUP` to the Prometheus process.
+
+```
+PUT  /-/reload
+POST /-/reload
+```
+
+<Warning>
+  This endpoint is disabled by default. Enable it by starting Prometheus with the `--web.enable-lifecycle` flag. Without this flag the endpoint returns a `403 Forbidden` or `404 Not Found` response.
+</Warning>
+
+```bash
+curl -X POST http://localhost:9090/-/reload
+```
+
+A successful reload returns `200 OK`. If the new configuration is invalid, Prometheus logs the error and continues running with the previously loaded configuration; the HTTP response will indicate failure.
+
+---
+
+## Graceful shutdown
+
+Triggers a graceful shutdown of the Prometheus process, equivalent to sending `SIGTERM`.
+
+```
+PUT  /-/quit
+POST /-/quit
+```
+
+<Warning>
+  This endpoint is disabled by default. Enable it by starting Prometheus with the `--web.enable-lifecycle` flag. Without this flag the endpoint returns a `403 Forbidden` or `404 Not Found` response.
+</Warning>
+
+```bash
+curl -X POST http://localhost:9090/-/quit
+```
+
+---
+
+## TSDB admin APIs
+
+The following endpoints expose advanced TSDB database operations intended for experienced users. They are **disabled by default** and must be explicitly enabled with the `--web.enable-admin-api` flag.
+
+<Warning>
+  The TSDB admin endpoints can permanently affect stored data. Do not enable `--web.enable-admin-api` in production unless you understand the implications and have access controls in place.
+</Warning>
+
+### Snapshot
+
+Creates a snapshot of all current data in `snapshots/<datetime>-<rand>` under the TSDB data directory and returns the snapshot directory name. Optionally skips data present only in the head block that has not yet been compacted to disk.
+
+```
+POST /api/v1/admin/tsdb/snapshot
+PUT  /api/v1/admin/tsdb/snapshot
+```
+
+Available since v2.1; `PUT` support added in v2.9.
+
+#### Parameters
+
+<ParamField query="skip_head" type="bool">
+  Skip data present only in the head block (not yet compacted to disk). Optional.
+</ParamField>
+
+#### Example
+
+```bash
+curl -X POST http://localhost:9090/api/v1/admin/tsdb/snapshot
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "name": "20171210T211224Z-2be650b6d019eb54"
+  }
+}
+```
+
+The snapshot is created at `<data-dir>/snapshots/20171210T211224Z-2be650b6d019eb54`.
+
+---
+
+### Delete series
+
+Marks data for a selection of series in a given time range for deletion. The data remains on disk until the next compaction or until you explicitly call the [Clean tombstones](#clean-tombstones) endpoint.
+
+Returns `204 No Content` on success.
+
+```
+POST /api/v1/admin/tsdb/delete_series
+PUT  /api/v1/admin/tsdb/delete_series
+```
+
+Available since v2.1; `PUT` support added in v2.9.
+
+<Note>
+  This endpoint marks samples as deleted but does not immediately prevent associated series metadata from appearing in metadata query results for the affected time range, even after cleaning tombstones. The exact extent of metadata deletion is an implementation detail subject to change.
+</Note>
+
+#### Parameters
+
+<ParamField query="match[]" type="series_selector" required>
+  Repeated label matcher selecting the series to delete. At least one `match[]` argument must be provided.
+</ParamField>
+
+<ParamField query="start" type="rfc3339 | unix_timestamp">
+  Start timestamp. Optional. Defaults to the minimum possible time. Omitting both `start` and `end` clears all data for the matched series.
+</ParamField>
+
+<ParamField query="end" type="rfc3339 | unix_timestamp">
+  End timestamp. Optional. Defaults to the maximum possible time.
+</ParamField>
+
+#### Example
+
+```bash
+curl -X POST -g \
+  'http://localhost:9090/api/v1/admin/tsdb/delete_series?match[]=up&match[]=process_start_time_seconds{job="prometheus"}'
+```
+
+---
+
+### Clean tombstones
+
+Removes deleted data from disk and cleans up existing tombstones. Run this after deleting series to reclaim disk space.
+
+Returns `204 No Content` on success. Takes no parameters or request body.
+
+```
+POST /api/v1/admin/tsdb/clean_tombstones
+PUT  /api/v1/admin/tsdb/clean_tombstones
+```
+
+Available since v2.1; `PUT` support added in v2.9.
+
+```bash
+curl -X POST http://localhost:9090/api/v1/admin/tsdb/clean_tombstones
+```
+
+---
+
+## Summary: flags required per endpoint group
+
+| Endpoint group | Required flag |
+|----------------|---------------|
+| `/-/reload`, `/-/quit` | `--web.enable-lifecycle` |
+| `/api/v1/admin/tsdb/*` | `--web.enable-admin-api` |
+| `/-/healthy`, `/-/ready` | None — always enabled |

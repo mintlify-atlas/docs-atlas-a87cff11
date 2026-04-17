@@ -1,0 +1,225 @@
+---
+title: "Getting Started with Prometheus: A Hands-On Tutorial"
+description: "Download, configure, and run Prometheus locally. Scrape metrics, write PromQL queries, add targets, create recording rules, and reload configuration."
+---
+
+This guide is a "Hello World"-style tutorial that shows how to install, configure, and use a simple Prometheus instance. You will download and run Prometheus locally, configure it to scrape itself and an example application, then work with queries, rules, and graphs to use collected time series data.
+
+<Steps>
+  <Step title="Download and extract Prometheus">
+    [Download the latest release](https://prometheus.io/download) of Prometheus for your platform, then extract and run it:
+
+    ```bash
+    tar xvfz prometheus-*.tar.gz
+    cd prometheus-*
+    ```
+
+    Before starting Prometheus, configure it as described in the next step.
+  </Step>
+
+  <Step title="Configure Prometheus to monitor itself">
+    Prometheus collects metrics from _targets_ by scraping metrics HTTP endpoints. Since Prometheus exposes data about itself in the same manner, it can also scrape and monitor its own health.
+
+    Save the following basic Prometheus configuration as a file named `prometheus.yml`:
+
+    ```yaml
+    global:
+      scrape_interval:     15s # By default, scrape targets every 15 seconds.
+
+      # Attach these labels to any time series or alerts when communicating with
+      # external systems (federation, remote storage, Alertmanager).
+      external_labels:
+        monitor: 'codelab-monitor'
+
+    # A scrape configuration containing exactly one endpoint to scrape:
+    # Here it's Prometheus itself.
+    scrape_configs:
+      # The job name is added as a label `job=<job_name>` to any timeseries scraped from this config.
+      - job_name: 'prometheus'
+
+        # Override the global default and scrape targets from this job every 5 seconds.
+        scrape_interval: 5s
+
+        static_configs:
+          - targets: ['localhost:9090']
+    ```
+  </Step>
+
+  <Step title="Start Prometheus">
+    To start Prometheus with your newly created configuration file, change to the directory containing the Prometheus binary and run:
+
+    ```bash
+    # Start Prometheus.
+    # By default, Prometheus stores its database in ./data (flag --storage.tsdb.path).
+    ./prometheus --config.file=prometheus.yml
+    ```
+
+    Prometheus should start up. Browse to `http://localhost:9090` to see its status page. Give it a couple of seconds to collect data about itself from its own HTTP metrics endpoint.
+
+    You can also verify that Prometheus is serving metrics about itself by navigating to its metrics endpoint at `http://localhost:9090/metrics`.
+  </Step>
+
+  <Step title="Explore the expression browser">
+    To use Prometheus's built-in expression browser, navigate to `http://localhost:9090/query` and choose the **Graph** tab.
+
+    One metric that Prometheus exports about itself is `prometheus_target_interval_length_seconds` — the actual amount of time between target scrapes. Enter this into the expression console and click **Execute**:
+
+    ```promql
+    prometheus_target_interval_length_seconds
+    ```
+
+    This returns a number of different time series, each with the metric name `prometheus_target_interval_length_seconds` but with different labels designating different latency percentiles and target group intervals.
+
+    To filter for only 99th percentile latencies:
+
+    ```promql
+    prometheus_target_interval_length_seconds{quantile="0.99"}
+    ```
+
+    To count the number of returned time series:
+
+    ```promql
+    count(prometheus_target_interval_length_seconds)
+    ```
+
+    To graph the per-second rate of chunks being created in the self-scraped Prometheus, switch to the **Graph** tab and enter:
+
+    ```promql
+    rate(prometheus_tsdb_head_chunks_created_total[1m])
+    ```
+
+    <Tip>
+      Experiment with the graph range parameters and other settings to get a feel for how PromQL expressions and the graphing interface work together.
+    </Tip>
+  </Step>
+
+  <Step title="Start sample targets">
+    Let's add additional targets for Prometheus to scrape. The Node Exporter is used as an example target.
+
+    Download Node Exporter from [prometheus.io/download](https://prometheus.io/download), then start three instances on different ports in separate terminals:
+
+    ```bash
+    tar -xzvf node_exporter-*.*.tar.gz
+    cd node_exporter-*.*
+
+    # Start 3 example targets in separate terminals:
+    ./node_exporter --web.listen-address 127.0.0.1:8080
+    ./node_exporter --web.listen-address 127.0.0.1:8081
+    ./node_exporter --web.listen-address 127.0.0.1:8082
+    ```
+
+    You now have example targets listening on `http://localhost:8080/metrics`, `http://localhost:8081/metrics`, and `http://localhost:8082/metrics`.
+  </Step>
+
+  <Step title="Configure Prometheus to scrape the new targets">
+    Group all three endpoints into one job called `node`. The first two endpoints represent production targets and the third represents a canary instance. Add extra labels to each group to model this distinction.
+
+    Add the following job definition to the `scrape_configs` section in your `prometheus.yml` and restart your Prometheus instance:
+
+    ```yaml
+    scrape_configs:
+      - job_name:       'node'
+
+        # Override the global default and scrape targets from this job every 5 seconds.
+        scrape_interval: 5s
+
+        static_configs:
+          - targets: ['localhost:8080', 'localhost:8081']
+            labels:
+              group: 'production'
+
+          - targets: ['localhost:8082']
+            labels:
+              group: 'canary'
+    ```
+
+    Go to the expression browser and verify that Prometheus now has information about time series that these example endpoints expose, such as `node_cpu_seconds_total`.
+  </Step>
+
+  <Step title="Create recording rules">
+    Queries that aggregate over thousands of time series can get slow when computed ad-hoc. Prometheus can prerecord expressions into new persisted time series via configured _recording rules_.
+
+    To record the per-second rate of CPU time (`node_cpu_seconds_total`) averaged over all CPUs per instance — preserving the `job`, `instance`, and `mode` dimensions over a 5-minute window — create a file named `prometheus.rules.yml` with the following content:
+
+    ```yaml
+    groups:
+    - name: cpu-node
+      rules:
+      - record: job_instance_mode:node_cpu_seconds:avg_rate5m
+        expr: avg by (job, instance, mode) (rate(node_cpu_seconds_total[5m]))
+    ```
+
+    Now update your `prometheus.yml` to reference the rules file and add an `evaluation_interval`. Your full configuration should look like this:
+
+    ```yaml
+    global:
+      scrape_interval:     15s # By default, scrape targets every 15 seconds.
+      evaluation_interval: 15s # Evaluate rules every 15 seconds.
+
+      # Attach these extra labels to all timeseries collected by this Prometheus instance.
+      external_labels:
+        monitor: 'codelab-monitor'
+
+    rule_files:
+      - 'prometheus.rules.yml'
+
+    scrape_configs:
+      - job_name: 'prometheus'
+
+        # Override the global default and scrape targets from this job every 5 seconds.
+        scrape_interval: 5s
+
+        static_configs:
+          - targets: ['localhost:9090']
+
+      - job_name:       'node'
+
+        # Override the global default and scrape targets from this job every 5 seconds.
+        scrape_interval: 5s
+
+        static_configs:
+          - targets: ['localhost:8080', 'localhost:8081']
+            labels:
+              group: 'production'
+
+          - targets: ['localhost:8082']
+            labels:
+              group: 'canary'
+    ```
+
+    Restart Prometheus with the new configuration and verify that the new time series `job_instance_mode:node_cpu_seconds:avg_rate5m` is available by querying it in the expression browser or graphing it.
+  </Step>
+
+  <Step title="Reload configuration">
+    A Prometheus instance can have its configuration reloaded without restarting the process by sending the `SIGHUP` signal. On Linux:
+
+    ```bash
+    kill -s SIGHUP <PID>
+    ```
+
+    Replace `<PID>` with your Prometheus process ID.
+
+    <Note>
+      For a clean shutdown, send `SIGTERM` or `SIGINT` to the Prometheus process rather than killing it abruptly. For example: `kill -s SIGTERM <PID>`. You can also press `^C` (Control-C) at the controlling terminal.
+    </Note>
+  </Step>
+</Steps>
+
+## Next steps
+
+Now that you have Prometheus running and scraping targets, explore the rest of the documentation:
+
+<CardGroup cols={2}>
+  <Card title="Configuration reference" icon="sliders" href="/configuration/overview">
+    Learn all available configuration options for scrape targets, rules, and alerting.
+  </Card>
+  <Card title="PromQL basics" icon="terminal" href="/querying/basics">
+    Dive deeper into the Prometheus query language to build powerful expressions.
+  </Card>
+  <Card title="Recording rules" icon="bookmark" href="/configuration/recording-rules">
+    Precompute frequently needed queries and save the results as new time series.
+  </Card>
+  <Card title="Storage" icon="database" href="/storage">
+    Understand how Prometheus stores time series data and how to manage retention.
+  </Card>
+</CardGroup>

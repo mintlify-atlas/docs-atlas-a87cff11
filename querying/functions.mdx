@@ -1,0 +1,378 @@
+---
+title: "PromQL Built-in Functions: Complete Reference Guide"
+description: "PromQL functions by category: rate, delta, aggregation over time, math, label manipulation, time and date, prediction, and histogram functions."
+---
+
+PromQL provides a rich library of built-in functions for computing rates, smoothing, aggregating over time, manipulating labels, performing math operations, and working with histograms. Some functions have default arguments — for example, `year(v=vector(time()) instant-vector)` means the argument `v` defaults to `vector(time())` if omitted. The sections below organize all key functions by category for easier reference.
+
+<AccordionGroup>
+
+<Accordion title="Rate and counter functions">
+
+### `rate()`
+
+`rate(v range-vector)` calculates the **per-second average rate of increase** of each counter time series in the range vector. Counter resets (such as those caused by target restarts) are automatically adjusted for. The calculation is extrapolated to the ends of the time range, tolerating missed scrapes and imperfect alignment.
+
+```promql
+rate(http_requests_total{job="api-server"}[5m])
+```
+
+`rate` also works on native histogram samples, computing a per-second rate for each component (buckets, count, sum).
+
+<Warning>
+Always take `rate()` **before** aggregating. If you apply `sum()` first and then `rate()`, counter resets at target restarts will not be detected.
+</Warning>
+
+`rate` is best suited for alerting and graphing of slow-moving counters. Use `irate` for volatile, fast-moving counters.
+
+---
+
+### `irate()`
+
+`irate(v range-vector)` calculates the **per-second instant rate of increase** based on the last two data points in the range vector. Counter resets are automatically adjusted for. Both of the last two samples must be of the same type (both float or both histogram).
+
+```promql
+irate(http_requests_total{job="api-server"}[5m])
+```
+
+<Warning>
+Use `irate` only when graphing volatile, fast-moving counters. For alerts and slow-moving counters, use `rate` — brief changes in rate can reset alert `FOR` clauses, and graphs of rare spikes are difficult to interpret.
+</Warning>
+
+---
+
+### `increase()`
+
+`increase(v range-vector)` calculates the **total increase** of each time series over the range. Counter resets are adjusted for. The result is extrapolated to cover the full time range, so non-integer results are possible even when counters increment by integers.
+
+```promql
+increase(http_requests_total{job="api-server"}[5m])
+```
+
+`increase` is syntactic sugar for `rate(v)` multiplied by the number of seconds in the range. Prefer `rate` in recording rules for consistent per-second tracking.
+
+---
+
+### `resets()`
+
+`resets(v range-vector)` returns the number of **counter resets** within the range as an instant vector. For float samples, any decrease between consecutive samples counts as a reset. For native histograms, resets are detected by decreases in any bucket, the zero bucket, the count, or structural changes.
+
+`resets` should only be used with counters.
+
+</Accordion>
+
+<Accordion title="Range functions: delta, idelta, deriv">
+
+### `delta()`
+
+`delta(v range-vector)` calculates the **difference between the first and last value** of each time series element in the range, extrapolated to cover the full time range.
+
+```promql
+delta(cpu_temp_celsius{host="zeus"}[2h])
+```
+
+`delta` also works on native histogram samples (computing component-wise differences). It should only be used with gauges.
+
+---
+
+### `idelta()`
+
+`idelta(v range-vector)` calculates the difference between the **last two samples** in the range (rather than first and last). Both samples must be of the same type. `idelta` should only be used with gauges.
+
+---
+
+### `deriv()`
+
+`deriv(v range-vector)` calculates the **per-second derivative** of each float time series using simple linear regression. Requires at least two float samples. If `+Inf` or `-Inf` appear in the range, the slope will be `NaN`.
+
+`deriv` only works with gauges and only with float samples. Elements containing only histogram samples are ignored.
+
+</Accordion>
+
+<Accordion title="Aggregation over time (_over_time functions)">
+
+These functions aggregate samples within a range vector for each series, returning an instant vector:
+
+| Function | Description |
+|----------|-------------|
+| `avg_over_time(range-vector)` | Average of all float or histogram samples in the interval |
+| `min_over_time(range-vector)` | Minimum of all float samples |
+| `max_over_time(range-vector)` | Maximum of all float samples |
+| `sum_over_time(range-vector)` | Sum of all float or histogram samples |
+| `count_over_time(range-vector)` | Count of all samples (float and histogram) |
+| `quantile_over_time(φ, range-vector)` | φ-quantile of all float samples (0 ≤ φ ≤ 1) |
+| `stddev_over_time(range-vector)` | Population standard deviation of float samples |
+| `stdvar_over_time(range-vector)` | Population variance of float samples |
+| `last_over_time(range-vector)` | Most recent sample in the interval |
+| `present_over_time(range-vector)` | Returns `1` for any series present in the interval |
+
+All values within the interval are weighted equally regardless of spacing.
+
+`avg_over_time` and `sum_over_time` work with histogram samples in the same way as the corresponding aggregation operators. `count_over_time`, `last_over_time`, and `present_over_time` work equally for float and histogram samples.
+
+<Note>
+When combining `rate()` (or `irate()`) with `_over_time` functions, always apply `rate` first, then the `_over_time` function. Reversing the order prevents counter reset detection.
+</Note>
+
+```promql
+# Average request rate over the past hour, computed in 5-minute windows
+avg_over_time(rate(http_requests_total[5m])[1h:5m])
+```
+
+</Accordion>
+
+<Accordion title="Math functions">
+
+### Absolute value, rounding, and clamping
+
+`abs(v instant-vector)` — converts all float sample values to their absolute value.
+
+`ceil(v instant-vector)` — rounds float samples up to the nearest integer.
+- `ceil(1.49) = 2.0`, `ceil(+Inf) = +Inf`
+
+`floor(v instant-vector)` — rounds float samples down to the nearest integer.
+- `floor(1.78) = 1.0`, `floor(+Inf) = +Inf`
+
+`round(v instant-vector, to_nearest=1 scalar)` — rounds float samples to the nearest integer (or to the nearest multiple of `to_nearest`). Ties are resolved by rounding up.
+
+`clamp(v instant-vector, min scalar, max scalar)` — clamps float sample values to `[min, max]`. Returns an empty vector if `min > max`; returns `NaN` if `min` or `max` is `NaN`.
+
+`clamp_min(v instant-vector, min scalar)` — clamps float samples to a lower limit of `min`.
+
+`clamp_max(v instant-vector, max scalar)` — clamps float samples to an upper limit of `max`.
+
+### Exponential and logarithmic functions
+
+`exp(v instant-vector)` — calculates `e^x` for each float sample. `exp(+Inf) = +Inf`, `exp(NaN) = NaN`.
+
+`ln(v instant-vector)` — calculates the natural logarithm. `ln(+Inf) = +Inf`, `ln(0) = -Inf`, `ln(x < 0) = NaN`.
+
+`log2(v instant-vector)` — calculates the base-2 logarithm. Same special cases as `ln`.
+
+`log10(v instant-vector)` — calculates the base-10 logarithm. Same special cases as `ln`.
+
+`sqrt(v instant-vector)` — calculates the square root of all float samples.
+
+All math functions silently ignore histogram samples.
+
+</Accordion>
+
+<Accordion title="Label manipulation functions">
+
+### `label_replace()`
+
+`label_replace(v instant-vector, dst_label string, replacement string, src_label string, regex string)` matches `regex` against the value of `src_label`. If matched, the value of `dst_label` is set to the expansion of `replacement` (with `$1`, `$2`, … or named groups `$name`). If there is no match, the time series is returned unchanged.
+
+```promql
+label_replace(up{job="api-server",service="a:c"}, "foo", "$1", "service", "(.*):.*")
+```
+
+This sets the `foo` label to `a` on each matching time series. Using named capturing groups:
+
+```promql
+label_replace(up{job="api-server",service="a:c"}, "foo", "$name", "service", "(?P<name>.*):(?P<version>.*)")
+```
+
+---
+
+### `label_join()`
+
+`label_join(v instant-vector, dst_label string, separator string, src_label_1 string, src_label_2 string, ...)` concatenates the values of one or more `src_labels` with `separator` and stores the result in `dst_label`.
+
+```promql
+label_join(up{job="api-server",src1="a",src2="b",src3="c"}, "foo", ",", "src1", "src2", "src3")
+```
+
+This adds a `foo` label with the value `a,b,c` to each matching time series.
+
+Both `label_replace` and `label_join` act identically on float and histogram samples.
+
+</Accordion>
+
+<Accordion title="Time and date functions">
+
+All time functions interpret float samples as Unix timestamps (seconds since 1970-01-01 00:00:00 UTC). They silently ignore histogram samples. All default to `v=vector(time())`.
+
+| Function | Returns | Range |
+|----------|---------|-------|
+| `time()` | Seconds since epoch at evaluation time | — |
+| `timestamp(v instant-vector)` | Timestamp of each sample | — |
+| `minute(v)` | Minute of the hour (UTC) | 0–59 |
+| `hour(v)` | Hour of the day (UTC) | 0–23 |
+| `day_of_week(v)` | Day of the week (UTC, 0=Sunday) | 0–6 |
+| `day_of_month(v)` | Day of the month (UTC) | 1–31 |
+| `day_of_year(v)` | Day of the year (UTC) | 1–365/366 |
+| `days_in_month(v)` | Number of days in the month | 28–31 |
+| `month(v)` | Month of the year (UTC, 1=January) | 1–12 |
+| `year(v)` | Year (UTC) | — |
+
+`time()` returns the evaluation time of the query expression, not the actual wall clock time. `timestamp(v)` returns the timestamp of each sample in `v`, acting equally on float and histogram samples.
+
+</Accordion>
+
+<Accordion title="Prediction functions">
+
+### `predict_linear()`
+
+`predict_linear(v range-vector, t scalar)` predicts the value of each float time series `t` seconds into the future, using simple linear regression on the range vector. Requires at least two float samples. If `+Inf` or `-Inf` appear in the range, the predicted value is `NaN`.
+
+Only works with gauges and float samples. Use it to predict when a resource will be exhausted:
+
+```promql
+predict_linear(node_filesystem_free_bytes{job="node"}[1h], 4 * 3600)
+```
+
+This predicts the disk free bytes 4 hours from now based on the past hour of data.
+
+---
+
+### `double_exponential_smoothing()` (formerly `holt_winters`)
+
+<Note>
+`double_exponential_smoothing` requires `--enable-feature=promql-experimental-functions`. In Prometheus v2 this function was called `holt_winters`.
+</Note>
+
+`double_exponential_smoothing(v range-vector, sf scalar, tf scalar)` produces a smoothed value for each float time series. `sf` (smoothing factor) controls how much weight old data receives; lower values give more weight to older data. `tf` (trend factor) controls sensitivity to trends. Both must be between 0 and 1.
+
+Only works with gauges and float samples.
+
+</Accordion>
+
+<Accordion title="Histogram functions">
+
+These functions operate on native histogram samples (and, where noted, on classic histogram bucket series).
+
+### `histogram_quantile()`
+
+`histogram_quantile(φ scalar, b instant-vector)` calculates the φ-quantile (0 ≤ φ ≤ 1) from classic histogram bucket series or native histogram samples.
+
+For a **classic histogram**:
+
+```promql
+histogram_quantile(0.9, rate(http_request_duration_seconds_bucket[10m]))
+```
+
+For a **native histogram**:
+
+```promql
+histogram_quantile(0.9, rate(http_request_duration_seconds[10m]))
+```
+
+To aggregate by `job` across classic histograms (the `le` label must be included in `by`):
+
+```promql
+histogram_quantile(0.9, sum by (job, le) (rate(http_request_duration_seconds_bucket[10m])))
+```
+
+For native histograms, the `le` label is not needed:
+
+```promql
+histogram_quantile(0.9, sum by (job) (rate(http_request_duration_seconds[10m])))
+```
+
+Special return values: `φ < 0` → `-Inf`; `φ > 1` → `+Inf`; 0 observations → `NaN`.
+
+---
+
+### `histogram_avg()`
+
+`histogram_avg(v instant-vector)` returns the arithmetic average of observations in each native histogram sample. Float samples are ignored.
+
+```promql
+histogram_avg(rate(http_request_duration_seconds[5m]))
+```
+
+This is equivalent to:
+
+```promql
+histogram_sum(rate(http_request_duration_seconds[5m]))
+/
+histogram_count(rate(http_request_duration_seconds[5m]))
+```
+
+---
+
+### `histogram_count()` and `histogram_sum()`
+
+`histogram_count(v instant-vector)` returns the count of observations in each native histogram sample. Float samples are ignored.
+
+`histogram_sum(v instant-vector)` returns the sum of observations in each native histogram sample. Float samples are ignored.
+
+To compute a request rate from native histogram observations:
+
+```promql
+histogram_count(rate(http_request_duration_seconds[10m]))
+```
+
+---
+
+### `histogram_fraction()`
+
+`histogram_fraction(lower scalar, upper scalar, b instant-vector)` returns the estimated fraction of observations between `lower` and `upper` for each classic or native histogram in `b`.
+
+```promql
+histogram_fraction(0, 0.2, rate(http_request_duration_seconds[1h]))
+```
+
+This estimates the fraction of requests that completed in 200ms or less over the past hour. Both `-Inf` and `+Inf` are valid boundary values.
+
+---
+
+### `histogram_stddev()` and `histogram_stdvar()`
+
+`histogram_stddev(v instant-vector)` returns the estimated standard deviation of observations for each native histogram sample. `histogram_stdvar(v instant-vector)` returns the estimated variance. Both ignore float samples.
+
+</Accordion>
+
+<Accordion title="Absence, change, and utility functions">
+
+### `absent()`
+
+`absent(v instant-vector)` returns an empty vector if `v` has any elements, or a 1-element vector with value `1` if `v` has no elements. Useful for alerting when a time series disappears.
+
+```promql
+absent(nonexistent{job="myjob"})
+# => {job="myjob"}  1
+
+absent(sum(nonexistent{job="myjob"}))
+# => {}  1
+```
+
+---
+
+### `absent_over_time()`
+
+`absent_over_time(v range-vector)` returns an empty vector if the range vector has any elements, or a 1-element vector with value `1` if it has none. Useful for alerting when a metric has been missing for a duration.
+
+```promql
+absent_over_time(nonexistent{job="myjob"}[1h])
+# => {job="myjob"}  1
+```
+
+---
+
+### `changes()`
+
+`changes(v range-vector)` returns the number of times each time series changed value within the range. A transition from float to histogram (or vice versa) counts as a change.
+
+---
+
+### `sort()` and `sort_desc()`
+
+`sort(v instant-vector)` returns vector elements sorted by float sample value in ascending order. `sort_desc` sorts in descending order. Both silently ignore histogram samples. Sorting only affects instant query results.
+
+---
+
+### `vector()`
+
+`vector(s scalar)` converts a scalar to a single-element instant vector with no labels, containing a float sample equal to `s`.
+
+---
+
+### `scalar()`
+
+`scalar(v instant-vector)` extracts the float sample value from a single-element vector and returns it as a scalar. Returns `NaN` if the vector does not have exactly one float sample element.
+
+</Accordion>
+
+</AccordionGroup>

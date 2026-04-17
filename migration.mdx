@@ -1,0 +1,247 @@
+---
+title: "Prometheus 3.0 migration guide from Prometheus 2.x"
+description: "Breaking changes in flags, PromQL, scrape protocols, storage, and configuration you must address when upgrading from Prometheus 2.x to 3.0."
+---
+
+Prometheus 3.0 includes a number of backwards-incompatible changes, in line with the API stability guarantees that apply within a major version. This guide covers every breaking change and behavioral difference you need to address before upgrading from Prometheus 2.x. Read each section carefully and apply the relevant changes to your configuration, queries, dashboards, and alerting rules before switching over.
+
+<Note>
+  For the migration guide from Prometheus 1.8 to 2.0, refer to the [Prometheus v2.55 documentation](https://prometheus.io/docs/prometheus/2.55/migration/).
+</Note>
+
+## Flags
+
+Several feature flags that existed in Prometheus 2.x have been promoted to stable, default behavior in Prometheus 3.0 and removed from `--enable-feature`.
+
+<Warning>
+  Prometheus 3.0 logs a warning if you continue to pass these names to `--enable-feature`. Remove them from your startup configuration.
+</Warning>
+
+The following flags have been removed from `--enable-feature` and are now always active:
+
+| Former feature flag | Behavior in Prometheus 3.0 |
+| --- | --- |
+| `promql-at-modifier` | The `@` modifier in PromQL is always available. |
+| `promql-negative-offset` | Negative offsets in PromQL are always available. |
+| `new-service-discovery-manager` | The new service discovery manager is always used. |
+| `expand-external-labels` | Environment variable references (`${var}` or `$var`) in external label values are always expanded. Undefined variables are replaced with an empty string. Use `$$` to escape a literal `$`. |
+| `no-default-scrape-port` | Prometheus no longer appends default ports to scrape target URLs. A target configured as `https://example.com/metrics` now appears with that exact URL in labels, not as `https://example.com/metrics:443`. Update any targets or alerting rules that rely on the port being appended. |
+| `agent` | Use the dedicated `--agent` CLI flag instead. |
+| `remote-write-receiver` | Use the dedicated `--web.enable-remote-write-receiver` CLI flag instead. |
+| `auto-gomemlimit` | `GOMEMLIMIT` is set automatically from the container or system memory limit. To disable, pass `--no-auto-gomemlimit`. |
+| `auto-gomaxprocs` | `GOMAXPROCS` is set automatically from the container CPU quota. To disable, pass `--no-auto-gomaxprocs`. |
+
+<Note>
+  Starting from Prometheus 3.9, the `native-histograms` feature flag is a no-op. Native histograms are stable and no longer gated by a feature flag, but scraping them must be explicitly enabled via the `scrape_native_histograms` global or per-scrape configuration option (introduced in 3.8).
+</Note>
+
+## Configuration changes
+
+<Warning>
+  The `scrape_classic_histograms` scrape option has been renamed to `always_scrape_classic_histograms`. Update your scrape configuration before upgrading.
+</Warning>
+
+- **`scrape_classic_histograms` renamed**: If you use `scrape_native_histograms` to ingest native histograms and also want to ingest the classic histogram format exposed by the same endpoint, change `scrape_classic_histograms: true` to `always_scrape_classic_histograms: true` in your scrape configuration.
+
+- **`http_config.enable_http2` default changed to `false` for remote write**: In Prometheus 2.x, the remote write HTTP client defaulted to HTTP/2. Prometheus 3.0 defaults to HTTP/1.1 to allow multiple remote write queues to run over separate TCP sockets in parallel. If you want HTTP/2 for remote write, you must now set `http_config.enable_http2: true` explicitly in each `remote_write` configuration block.
+
+## PromQL changes
+
+### Regular expressions now match newlines
+
+In Prometheus 3.0, the `.` character in regular expressions matches newline characters (`\n`), making PromQL consistent with RE2 semantics. This applies to label matchers in queries and in relabel configurations.
+
+The following patterns now match strings that include `\n`, whereas they did not in Prometheus 2.x:
+
+| Pattern | Also matches in v3 |
+| --- | --- |
+| `.*` | `foo\n`, `Foo\nBar` |
+| `foo.?bar` | `foo\nbar` |
+| `foo.+bar` | `foo\nbar` |
+
+To restore the Prometheus 2.x behavior, replace `.` patterns with `[^\n]`. For example:
+
+```promql
+# Before (v2 behavior: does not match newlines)
+{label=~"foo.*"}
+
+# After (preserves v2 behavior in v3)
+{label=~"foo[^\n]*"}
+```
+
+### Range selectors and lookback are now left-open
+
+Lookback windows and range selectors changed from left-closed/right-closed to left-open/right-closed. This change makes behavior consistent and eliminates a class of off-by-one surprises, but it affects queries where the left boundary of the window coincides exactly with a sample timestamp.
+
+**Impact on subqueries**: This change most commonly affects subqueries, where evaluation timing is inherently aligned. A subquery such as `foo[1m:1m]` that previously returned two points may now return only one, making `rate()` or `increase()` return no data.
+
+To fix affected subqueries, extend the window to ensure at least two points are always included:
+
+```promql
+# Before (may return only one point in v3)
+rate(foo[1m:1m])
+
+# After (always returns two points regardless of alignment)
+rate(foo[2m:1m])
+```
+
+<Note>
+  There is no universal drop-in replacement. The correct fix depends on the intended behavior of each query. Review subqueries and test file expected sample counts after upgrading.
+</Note>
+
+### `holt_winters` function renamed
+
+The `holt_winters` function has been renamed to `double_exponential_smoothing` and is now gated behind the `promql-experimental-functions` feature flag.
+
+<Warning>
+  Queries and recording rules that use `holt_winters` will fail in Prometheus 3.0 unless you take both of the following actions:
+</Warning>
+
+1. Rename all occurrences of `holt_winters(...)` to `double_exponential_smoothing(...)` in your queries, recording rules, and dashboards.
+2. Start Prometheus with `--enable-feature=promql-experimental-functions`.
+
+```bash
+# Updated flag
+prometheus --enable-feature=promql-experimental-functions
+```
+
+## Scrape protocol changes
+
+Prometheus 3.0 enforces strict `Content-Type` validation when scraping targets.
+
+<Warning>
+  In Prometheus 2.x, a missing, unparseable, or unrecognized `Content-Type` header caused Prometheus to silently fall back to the standard text protocol. In Prometheus 3.0, such scrapes fail. This is a breaking change for any target that does not send a supported `Content-Type` header.
+</Warning>
+
+Supported `Content-Type` values:
+
+- `application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited`
+- `text/plain;version=0.0.4`
+- `text/plain;version=1.0.0`
+- `application/openmetrics-text;version=0.0.1`
+- `application/openmetrics-text;version=1.0.0`
+
+If a scrape target cannot be updated to return a correct `Content-Type`, specify a fallback using the `fallback_scrape_protocol` parameter in `scrape_config`:
+
+```yaml
+scrape_configs:
+  - job_name: legacy-target
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs:
+      - targets: ['legacy-host:8080']
+```
+
+## Storage and TSDB changes
+
+### TSDB format and downgrade path
+
+<Warning>
+  The TSDB on-disk format was updated in Prometheus 2.55 in preparation for Prometheus 3.0. A Prometheus 3.0 data directory can only be read by Prometheus 2.55 or newer. If you downgrade below 2.55, you will lose your persistent TSDB data.
+</Warning>
+
+The recommended upgrade path is:
+
+1. Upgrade to Prometheus 2.55 and confirm it operates as expected.
+2. Then upgrade to Prometheus 3.0.
+
+This approach ensures you have a stable rollback target (2.55) without losing data.
+
+### TSDB storage contract
+
+Prometheus 3.0 requires compatible storage backends to return results that exactly match the specified selectors. This affects third-party `remote_read` implementations. The contract is not enforced with an error, but violating it can cause undefined query behavior.
+
+### UTF-8 metric and label names
+
+Prometheus 3.0 supports UTF-8 characters in metric and label names. As a result, names that were previously flagged as invalid (and potentially dropped or rewritten) are now accepted as-is. This may cause metric identities to change after upgrading.
+
+To keep the Prometheus 2.x validation behavior globally:
+
+```yaml
+global:
+  metric_name_validation_scheme: legacy
+```
+
+Or on a per-job basis:
+
+```yaml
+scrape_configs:
+  - job_name: job1
+    metric_name_validation_scheme: utf8
+  - job_name: job2
+    metric_name_validation_scheme: legacy
+```
+
+## `le` and `quantile` label normalization
+
+In Prometheus 3.0, the `le` label of classic histograms and the `quantile` label of summaries are normalized to a float representation on ingestion. In Prometheus 2.x, the representation depended on the scrape protocol: a bucket exposed as `my_hist{le="1"}` was stored as `le="1"` via the text format but as `le="1.0"` via protobuf.
+
+In Prometheus 3.0, both formats always produce `le="1.0"`.
+
+<Warning>
+  Alerts, recording rules, and dashboard queries that reference integer `le` or `quantile` values (e.g., `le="1"`) will stop matching after upgrading. Update these references to use the float form (e.g., `le="1.0"`).
+</Warning>
+
+The recommended fix is to update all references to integer `le` and `quantile` values and accept that queries spanning the transition period may produce inaccurate results.
+
+If you need to retain the old label format for specific metrics, you can use `metric_relabel_configs`:
+
+```yaml
+metric_relabel_configs:
+  - source_labels: [quantile]
+    target_label: quantile
+    regex: (\d+)\.0+
+  - source_labels: [le, __name__]
+    target_label: le
+    regex: (\d+)\.0+;.*_bucket
+```
+
+<Warning>
+  Apply this relabeling only to metrics that actually produce integer-valued `le` or `quantile` labels to avoid unintended side effects.
+</Warning>
+
+## Alertmanager API v1 removed
+
+Prometheus 3.0 no longer supports the Alertmanager v1 API.
+
+<Warning>
+  Prometheus 3.0 requires Alertmanager 0.16.0 or later. If your Alertmanager configuration includes `api_version: v1`, update it to `api_version: v2` before upgrading.
+</Warning>
+
+```yaml
+# Before (no longer supported in Prometheus 3.0)
+alerting:
+  alertmanagers:
+    - api_version: v1
+      static_configs:
+        - targets: ['alertmanager:9093']
+
+# After
+alerting:
+  alertmanagers:
+    - api_version: v2
+      static_configs:
+        - targets: ['alertmanager:9093']
+```
+
+## Log format changes
+
+Prometheus 3.0 switched from `go-kit/log` to the standard library `log/slog`. The key names and overall structure of log output have changed.
+
+<Tabs>
+  <Tab title="Prometheus 2.x log format">
+    ```text
+    ts=2024-10-23T22:01:06.074Z caller=main.go:627 level=info msg="No time or size retention was set so using the default time retention" duration=15d
+    ts=2024-10-23T22:01:06.074Z caller=main.go:671 level=info msg="Starting Prometheus Server" mode=server version="(version=, branch=, revision=91d80252c3e528728b0f88d254dd720f6be07cb8-modified)"
+    ```
+  </Tab>
+  <Tab title="Prometheus 3.x log format">
+    ```text
+    time=2024-10-24T00:03:07.542+02:00 level=INFO source=/home/user/go/src/github.com/prometheus/prometheus/cmd/prometheus/main.go:640 msg="No time or size retention was set so using the default time retention" duration=15d
+    time=2024-10-24T00:03:07.542+02:00 level=INFO source=/home/user/go/src/github.com/prometheus/prometheus/cmd/prometheus/main.go:681 msg="Starting Prometheus Server" mode=server version="(version=, branch=, revision=7c7116fea8343795cae6da42960cacd0207a2af8)"
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  If you parse Prometheus log output with log aggregation pipelines (e.g., Loki, Fluentd, or Splunk), update your parsing rules to match the new key names (`time` instead of `ts`, `source` instead of `caller`, `INFO`/`WARN`/`ERROR` in uppercase instead of lowercase).
+</Note>

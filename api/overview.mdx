@@ -1,0 +1,133 @@
+---
+title: "Prometheus HTTP API Overview and Response Format"
+description: "Learn the base URL, OpenAPI spec location, JSON envelope structure, HTTP status codes, and placeholder conventions used across all Prometheus API endpoints."
+---
+
+The Prometheus HTTP API provides programmatic access to query data, explore metadata, and manage the server. All stable endpoints live under the `/api/v1` prefix, and any non-breaking additions will continue to be added there. Understanding the common response envelope and placeholder conventions described on this page applies to every endpoint in the API.
+
+## Base URL
+
+All stable API endpoints are reachable under:
+
+```
+http://<prometheus-host>:<port>/api/v1
+```
+
+The default port is `9090`. For example, an instant query runs against `http://localhost:9090/api/v1/query`.
+
+## OpenAPI specification
+
+A machine-readable OpenAPI specification is available at `/api/v1/openapi.yaml`. By default it returns OpenAPI 3.1 for broad compatibility. To request OpenAPI 3.2 — which includes advanced features and endpoints such as `/api/v1/notifications/live` — append the query parameter:
+
+```
+GET /api/v1/openapi.yaml?openapi_version=3.2
+```
+
+You can use the specification to generate client libraries, validate requests and responses, build interactive documentation, or test endpoints against the running server.
+
+## Response format
+
+Every successful API request returns a `2xx` HTTP status code and a JSON body. The top-level envelope is always the same shape:
+
+```json
+{
+  "status": "success" | "error",
+  "data": <data>,
+
+  // Only set if status is "error". The data field may still hold additional data.
+  "errorType": "<string>",
+  "error": "<string>",
+
+  // Only set if there were warnings while executing the request.
+  "warnings": ["<string>"],
+
+  // Only set if there were info-level annotations while executing the request.
+  "infos": ["<string>"]
+}
+```
+
+<ResponseField name="status" type="string" required>
+  Either `"success"` or `"error"`. On success the `data` field always contains the result.
+</ResponseField>
+
+<ResponseField name="data" type="any">
+  The query result. Shape varies by endpoint. Present on both success and some error responses.
+</ResponseField>
+
+<ResponseField name="errorType" type="string">
+  Short machine-readable error category. Only present when `status` is `"error"`.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Human-readable error message. Only present when `status` is `"error"`.
+</ResponseField>
+
+<ResponseField name="warnings" type="string[]">
+  Non-fatal warnings encountered during request execution. The `data` field still contains all successfully collected data.
+</ResponseField>
+
+<ResponseField name="infos" type="string[]">
+  Info-level annotations about potential query issues that may or may not be false positives.
+</ResponseField>
+
+## HTTP status codes
+
+<AccordionGroup>
+  <Accordion title="200 OK">
+    The request succeeded. The response body contains the JSON envelope with `"status": "success"` and the result in `data`.
+  </Accordion>
+  <Accordion title="400 Bad Request">
+    Parameters are missing or incorrect. The response body contains `"status": "error"` with details in `errorType` and `error`.
+  </Accordion>
+  <Accordion title="422 Unprocessable Entity">
+    The expression could not be executed (defined by [RFC 4918](https://tools.ietf.org/html/rfc4918#page-78)). This happens when a syntactically valid PromQL query cannot be evaluated against the current data.
+  </Accordion>
+  <Accordion title="503 Service Unavailable">
+    A query timed out or was aborted. Reduce query complexity, narrow the time range, or increase the `-query.timeout` flag.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  Other non-`2xx` codes may be returned for errors that occur before the API endpoint is reached — for example, TLS handshake failures or reverse-proxy rejections.
+</Note>
+
+## Placeholder conventions
+
+The documentation uses the following placeholders throughout all endpoint descriptions:
+
+<AccordionGroup>
+  <Accordion title="<rfc3339 | unix_timestamp>">
+    Input timestamps may be provided in [RFC 3339](https://www.ietf.org/rfc/rfc3339.txt) format (e.g. `2015-07-01T20:10:51.781Z`) or as a Unix timestamp in seconds with optional decimal places for sub-second precision (e.g. `1435781451.781`). Output timestamps are always Unix timestamps in seconds.
+  </Accordion>
+  <Accordion title="<series_selector>">
+    A Prometheus time series selector such as `http_requests_total` or `http_requests_total{method=~"(GET|POST)"}`. Must be URL-encoded when passed as a query parameter.
+  </Accordion>
+  <Accordion title="<duration>">
+    A Prometheus duration string using time units, for example `5m` (5 minutes), `1h` (1 hour), or `30s` (30 seconds).
+  </Accordion>
+  <Accordion title="<bool>">
+    The string `true` or `false`.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  Query parameter names that may be repeated end with `[]`. For example, `match[]` can appear multiple times in a single request URL.
+</Note>
+
+## Authentication
+
+Prometheus does not include built-in authentication or TLS termination. To secure access, configure TLS and authentication externally using the `--web.config.file` flag, which points to a [web configuration file](https://prometheus.io/docs/prometheus/latest/configuration/https/) that supports TLS certificates and HTTP basic authentication.
+
+<Warning>
+  Exposing a Prometheus instance without authentication on a network-accessible interface is a significant security risk. Always place Prometheus behind a reverse proxy or use `--web.config.file` to enforce access controls.
+</Warning>
+
+## POST method for large queries
+
+All query endpoints that accept URL parameters also support the `POST` method with a `Content-Type: application/x-www-form-urlencoded` header. This allows parameters to be URL-encoded in the request body, which is useful when a query string is large enough to exceed server-side URL character limits.
+
+```bash
+curl -X POST http://localhost:9090/api/v1/query \
+  --data-urlencode 'query=sum(rate(http_requests_total[5m])) by (job)' \
+  --data-urlencode 'time=2015-07-01T20:10:51.781Z'
+```

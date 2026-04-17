@@ -1,97 +1,92 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Prometheus: Open-Source Monitoring & Alerting"
+description: "Prometheus is a systems monitoring and time series database. Collect metrics, write PromQL queries, and trigger alerts from a single autonomous server."
 ---
 
-## Setting up
+Prometheus is a [Cloud Native Computing Foundation](https://cncf.io/) project that collects metrics from your infrastructure and applications using an HTTP pull model, stores them in a built-in time series database, and lets you query, visualize, and alert on that data using PromQL — all from a single, self-contained server with no external dependencies.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install Prometheus via binary, Docker, or from source on any platform.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Getting Started" icon="rocket" href="/getting-started">
+    Configure Prometheus to scrape targets and run your first PromQL query.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Configuration Reference" icon="sliders" href="/configuration/overview">
+    Learn every configuration option: scrape jobs, service discovery, alerting, and remote storage.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="PromQL" icon="magnifying-glass-chart" href="/querying/basics">
+    Master the Prometheus query language for selecting, filtering, and aggregating time series.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Core capabilities
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="Recording & Alerting Rules" icon="bell" href="/configuration/alerting-rules">
+    Define alert conditions using PromQL expressions and pre-aggregate expensive queries.
+  </Card>
+  <Card title="Storage" icon="database" href="/storage">
+    Understand the local TSDB, retention policies, and remote read/write integrations.
+  </Card>
+  <Card title="Service Discovery" icon="satellite-dish" href="/service-discovery">
+    Automatically discover scrape targets from Kubernetes, Consul, AWS, and many more.
+  </Card>
+  <Card title="Agent Mode" icon="tower-broadcast" href="/agent-mode">
+    Run Prometheus in lightweight agent mode to forward metrics to a remote endpoint.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## HTTP API
 
-## Need inspiration?
+<CardGroup cols={2}>
+  <Card title="API Overview" icon="code" href="/api/overview">
+    Explore the stable HTTP API available at <code>/api/v1</code> on every Prometheus server.
+  </Card>
+  <Card title="Query Endpoints" icon="terminal" href="/api/querying">
+    Run instant and range PromQL queries programmatically via the HTTP API.
+  </Card>
+  <Card title="Metadata Endpoints" icon="tags" href="/api/metadata">
+    Retrieve series, labels, targets, rules, and alerts from the API.
+  </Card>
+  <Card title="Management API" icon="gear" href="/api/management">
+    Health checks, readiness probes, config reload, and graceful shutdown endpoints.
+  </Card>
+</CardGroup>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Quick start
+
+<Steps>
+  <Step title="Download and run Prometheus">
+    Pull the Docker image and start a Prometheus server:
+
+    ```bash
+    docker run --name prometheus -d -p 127.0.0.1:9090:9090 prom/prometheus
+    ```
+
+    Prometheus is now reachable at [http://localhost:9090](http://localhost:9090).
+  </Step>
+  <Step title="Configure a scrape target">
+    Create a `prometheus.yml` configuration file:
+
+    ```yaml prometheus.yml
+    global:
+      scrape_interval: 15s
+
+    scrape_configs:
+      - job_name: 'prometheus'
+        static_configs:
+          - targets: ['localhost:9090']
+    ```
+  </Step>
+  <Step title="Run a PromQL query">
+    Open the expression browser at [http://localhost:9090/query](http://localhost:9090/query) and enter:
+
+    ```
+    rate(prometheus_tsdb_head_chunks_created_total[1m])
+    ```
+  </Step>
+  <Step title="Explore the full docs">
+    Read the [Getting Started guide](/getting-started) for a complete walkthrough including recording rules, alerting rules, and graphing.
+  </Step>
+</Steps>

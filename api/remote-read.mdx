@@ -1,0 +1,201 @@
+---
+title: "Prometheus Remote Read and Write Protocols Reference"
+description: "How Prometheus exchanges time series data with remote storage systems using snappy-compressed protobuf over HTTP for both reading and writing."
+---
+
+Prometheus integrates with external storage systems through two symmetric protocols: remote write, which forwards ingested samples to a remote URL, and remote read, which retrieves raw series data from a remote URL so that Prometheus can evaluate PromQL against it locally. Both protocols encode their payloads as [snappy](https://github.com/google/snappy)-compressed protocol buffers sent over HTTP. The read protocol is not yet considered a stable API and may change between non-major releases.
+
+<Note>
+  On the read path, Prometheus fetches only raw series data for a set of label selectors and time ranges. All PromQL evaluation of that data still happens inside the querying Prometheus server. This means all necessary data must be loaded into the querying server before processing, which creates a scalability limit for large queries against remote storage.
+</Note>
+
+## Remote Read API
+
+Requests are made to the following endpoint:
+
+```
+GET /api/v1/read
+```
+
+The request and response bodies are snappy-compressed protocol buffer messages. The protobuf definitions are available in the [prometheus/prometheus repository](https://github.com/prometheus/prometheus/blob/main/prompb/remote.proto) and on [buf.build](https://buf.build/prometheus/prometheus/docs/main:prometheus#prometheus.ReadRequest).
+
+### Response modes
+
+<AccordionGroup>
+  <Accordion title="Samples">
+    Returns a message that includes a list of raw samples matching the requested query. Each matched series is returned with its complete set of label pairs and a sequence of timestamp/value pairs covering the requested time range.
+  </Accordion>
+  <Accordion title="Streamed chunks">
+    Streamed chunks use an XOR algorithm inspired by the [Gorilla](http://www.vldb.org/pvldb/vol8/p1816-teller.pdf) compression paper to encode chunks. Unlike the original Gorilla encoding, this variant provides millisecond-resolution timestamps rather than second-resolution.
+  </Accordion>
+</AccordionGroup>
+
+### How Prometheus uses remote read
+
+When a PromQL query needs data from a remote read endpoint, Prometheus translates the query into one or more `ReadRequest` messages, each containing a set of label matchers and a time range. The remote storage system responds with the matching raw series. Prometheus then evaluates the full PromQL expression against that data locally.
+
+```
+ReadRequest  →  label selectors + time range
+ReadResponse ←  raw series (labels + samples)
+```
+
+### Configuring remote_read in prometheus.yml
+
+Add one or more `remote_read` blocks to `prometheus.yml` to configure remote read endpoints:
+
+```yaml prometheus.yml
+remote_read:
+  - url: "http://remote-storage:9090/api/v1/read"
+
+    # Optional unique name used in metrics and logs.
+    # [ name: <string> ]
+
+    # Only use this endpoint when a query's selectors include all of these labels.
+    required_matchers:
+      job: my-job
+
+    # Timeout for requests to the remote read endpoint.
+    # [ remote_timeout: <duration> | default = 1m ]
+
+    # Custom HTTP headers sent with each request.
+    # headers:
+    #   X-Custom-Header: value
+
+    # If false (default), skip remote read for time ranges that local storage
+    # should have complete data for. Set to true to always query the remote end.
+    # [ read_recent: <boolean> | default = false ]
+
+    # Whether to use external labels as additional selectors.
+    # [ filter_external_labels: <boolean> | default = true ]
+
+    # HTTP client settings: basic_auth, authorization, tls_config, oauth2, etc.
+```
+
+<Tip>
+  Setting `read_recent: false` (the default) avoids redundant remote reads for time ranges already covered by local storage. Set it to `true` only when you want the remote source to be the authoritative data store even for recent data.
+</Tip>
+
+<AccordionGroup>
+  <Accordion title="required_matchers">
+    A map of label name/value pairs. Prometheus only routes a query to this remote read endpoint if every listed label matcher is present in the query's selectors. Use this to shard remote read across multiple backends by metric namespace or job.
+  </Accordion>
+  <Accordion title="filter_external_labels">
+    When `true` (default), Prometheus appends the server's external labels to every remote read request as additional selectors. Set to `false` if the remote storage does not carry those labels or if you want unfiltered access.
+  </Accordion>
+  <Accordion title="read_recent">
+    When `false` (default), Prometheus skips the remote read endpoint for time ranges it expects local storage to cover completely. Set to `true` to always consult the remote end, which is useful when local storage has been wiped or when the remote system is the primary store.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Remote Write API
+
+Prometheus can forward all ingested samples to remote storage and can also act as a receiver for other Prometheus instances or agents.
+
+### Remote Write receiver endpoint
+
+Enable the built-in remote write receiver with the `--web.enable-remote-write-receiver` command-line flag. When enabled, the endpoint is:
+
+```
+POST /api/v1/write
+```
+
+<Warning>
+  The remote write receiver is not an efficient ingestion path. Use it only for specific low-volume use cases. It is not a replacement for scraping and is not suitable for turning Prometheus into a push-based collection system.
+</Warning>
+
+The receiver was added in Prometheus v2.33.
+
+### Protocol versions
+
+Prometheus supports two remote write protocol versions:
+
+<Tabs>
+  <Tab title="Remote Write 1.0">
+    Uses the `prometheus.WriteRequest` protobuf message. This is the original format and is the default when `protobuf_message` is not specified. Metadata is sent separately and only when `metadata_config.send` is `true`.
+
+    ```yaml
+    remote_write:
+      - url: "http://remote-storage:9090/api/v1/write"
+        protobuf_message: prometheus.WriteRequest
+    ```
+  </Tab>
+  <Tab title="Remote Write 2.0">
+    Uses the `io.prometheus.write.v2.Request` message. This format improves efficiency and always sends metadata, start timestamps, and native histograms by default.
+
+    ```yaml
+    remote_write:
+      - url: "http://remote-storage:9090/api/v1/write"
+        protobuf_message: io.prometheus.write.v2.Request
+    ```
+
+    The 2.0 specification is currently experimental. Check whether your remote storage provider supports it before switching.
+  </Tab>
+</Tabs>
+
+### Configuring remote_write in prometheus.yml
+
+```yaml prometheus.yml
+remote_write:
+  - url: "http://remote-storage:9090/api/v1/write"
+
+    # Protobuf message format: prometheus.WriteRequest (1.0) or
+    # io.prometheus.write.v2.Request (2.0). Default: prometheus.WriteRequest
+    # [ protobuf_message: <prometheus.WriteRequest | io.prometheus.write.v2.Request> ]
+
+    # Optional unique name used in metrics and logs.
+    # [ name: <string> ]
+
+    # Timeout for requests to the remote write endpoint.
+    # [ remote_timeout: <duration> | default = 30s ]
+
+    # Send exemplars (requires exemplar storage to be enabled).
+    # [ send_exemplars: <boolean> | default = false ]
+
+    # Send native histograms. Always true when using v2.0 message.
+    # [ send_native_histograms: <boolean> | default = false ]
+
+    # Relabeling applied to samples before they are sent.
+    # write_relabel_configs:
+    #   - source_labels: [__name__]
+    #     regex: "up|scrape_.*"
+    #     action: keep
+
+    # Queue tuning parameters.
+    queue_config:
+      # Samples buffered per shard before blocking WAL reads.
+      # [ capacity: <int> | default = 10000 ]
+      # Maximum number of concurrent shards.
+      # [ max_shards: <int> | default = 50 ]
+      # Maximum samples per send batch.
+      # [ max_samples_per_send: <int> | default = 2000 ]
+      # Maximum wait time before flushing a batch.
+      # [ batch_send_deadline: <duration> | default = 5s ]
+      # Initial retry backoff, doubles on each retry.
+      # [ min_backoff: <duration> | default = 30ms ]
+      # [ max_backoff: <duration> | default = 5s ]
+
+    # Metadata sending (only applies to prometheus.WriteRequest).
+    metadata_config:
+      # [ send: <boolean> | default = true ]
+      # [ send_interval: <duration> | default = 1m ]
+      # [ max_samples_per_send: <int> | default = 500 ]
+
+    # HTTP client settings: basic_auth, authorization, tls_config, oauth2, etc.
+```
+
+<Tip>
+  Before changing `protobuf_message`, verify that your remote storage provider supports the target format. The 2.0 message (`io.prometheus.write.v2.Request`) is more efficient and richer but requires a compatible receiver.
+</Tip>
+
+### Integration with external storage systems
+
+Prometheus integrates with remote storage in four distinct ways:
+
+- **Outbound write**: Prometheus sends ingested samples to a remote URL in Remote Write format.
+- **Inbound write**: Prometheus receives samples from other clients at `/api/v1/write`.
+- **Outbound read**: Prometheus fetches raw series data from a remote URL in Remote Read format.
+- **Inbound read**: Prometheus serves raw series data to clients at `/api/v1/read`.
+
+For a list of storage systems with existing integrations, see the [Integrations documentation](https://prometheus.io/docs/operating/integrations/#remote-endpoints-and-storage).

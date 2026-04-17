@@ -1,0 +1,298 @@
+---
+title: "Prometheus Configuration File Overview"
+description: "Learn how to structure the Prometheus YAML configuration file, including global settings, scrape jobs, rule files, alerting, and remote storage."
+---
+
+Prometheus is configured through a combination of command-line flags and a YAML configuration file. Command-line flags handle immutable system parameters such as storage locations and data retention, while the configuration file controls everything related to scraping, rules, alerting, and remote storage. To view all available flags, run `./prometheus -h`. The configuration file to load is specified with the `--config.file` flag.
+
+## Reloading configuration
+
+Prometheus can reload its configuration at runtime without restarting the process. If the new configuration is not well-formed, the changes will not be applied. Reloading also picks up any changes to configured rule files.
+
+<Steps>
+  <Step title="Send SIGHUP to the process">
+    ```bash
+    kill -SIGHUP <prometheus_pid>
+    ```
+  </Step>
+  <Step title="Or POST to the reload endpoint">
+    The `--web.enable-lifecycle` flag must be enabled for this method.
+
+    ```bash
+    curl -X POST http://localhost:9090/-/reload
+    ```
+  </Step>
+</Steps>
+
+## Top-level configuration structure
+
+The configuration file is written in YAML. The following shows the top-level keys and their purpose:
+
+```yaml
+global:
+  scrape_interval: 1m
+  scrape_timeout: 10s
+  evaluation_interval: 1m
+  external_labels:
+    region: us-east-1
+    env: production
+
+rule_files:
+  - "rules/*.yml"
+
+scrape_config_files:
+  - "scrape_configs/*.yml"
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+remote_write:
+  - url: "https://remote-storage/write"
+
+remote_read:
+  - url: "https://remote-storage/read"
+```
+
+## Configuration sections
+
+<AccordionGroup>
+  <Accordion title="global">
+    The `global` block sets default parameters used across all other configuration contexts. Any value set here acts as a default that individual scrape configs or rule groups can override.
+
+    ```yaml
+    global:
+      # How frequently to scrape targets by default.
+      # [ scrape_interval: <duration> | default = 1m ]
+      scrape_interval: 1m
+
+      # How long until a scrape request times out.
+      # It cannot be greater than the scrape interval.
+      # [ scrape_timeout: <duration> | default = 10s ]
+      scrape_timeout: 10s
+
+      # How frequently to evaluate rules.
+      # [ evaluation_interval: <duration> | default = 1m ]
+      evaluation_interval: 1m
+
+      # Offset rule evaluation timestamps into the past to ensure
+      # underlying metrics have been received and stored.
+      # [ rule_query_offset: <duration> | default = 0s ]
+      rule_query_offset: 0s
+
+      # Labels added to any time series or alerts when communicating
+      # with external systems (federation, remote storage, Alertmanager).
+      # Environment variables ($var or ${var}) are expanded.
+      external_labels:
+        region: us-east-1
+        env: production
+
+      # File to which PromQL queries are logged.
+      # [ query_log_file: <string> ]
+
+      # File to which scrape failures are logged.
+      # [ scrape_failure_log_file: <string> ]
+
+      # Reject scrapes with uncompressed response bodies larger than this.
+      # 0 means no limit. Example: 100MB.
+      # [ body_size_limit: <size> | default = 0 ]
+
+      # Per-scrape limit on accepted samples after metric relabeling.
+      # 0 means no limit.
+      # [ sample_limit: <int> | default = 0 ]
+
+      # Limit on the number of labels accepted per sample.
+      # [ label_limit: <int> | default = 0 ]
+
+      # Limit on the length (in bytes) of each individual label name.
+      # [ label_name_length_limit: <int> | default = 0 ]
+
+      # Limit on the length (in bytes) of each individual label value.
+      # [ label_value_length_limit: <int> | default = 0 ]
+
+      # Limit on number of unique targets accepted per scrape config.
+      # [ target_limit: <int> | default = 0 ]
+
+      # Limit on number of relabeling-dropped targets kept in memory.
+      # [ keep_dropped_targets: <int> | default = 0 ]
+
+      # Validation scheme for metric and label names.
+      # "utf8" for full UTF-8 support, or "legacy" for classic character set.
+      # [ metric_name_validation_scheme: <string> | default "utf8" ]
+
+      # If true, native histograms are recognized and ingested during scraping.
+      # [ scrape_native_histograms: <bool> | default = false ]
+    ```
+
+    <Note>
+      The `external_labels` block supports environment variable expansion using `$var` or `${var}` syntax. The literal `$` character can be escaped as `$$`.
+    </Note>
+  </Accordion>
+
+  <Accordion title="rule_files">
+    Specifies a list of file glob patterns from which recording rules and alerting rules are loaded. All files matching a glob are read and their rules evaluated at the configured `evaluation_interval`.
+
+    ```yaml
+    rule_files:
+      - "rules/recording_rules.yml"
+      - "rules/alerting_rules.yml"
+      - "rules/*.yml"
+    ```
+
+    <Tip>
+      Rule files are also reloaded whenever a configuration reload is triggered. Changes are only applied if all rule files are syntactically valid.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="scrape_configs">
+    A list of scrape configurations. Each entry defines a job that Prometheus scrapes on a schedule. Targets may be statically configured or dynamically discovered via service discovery integrations.
+
+    ```yaml
+    scrape_configs:
+      - job_name: prometheus
+        # Override global scrape interval for this job.
+        scrape_interval: 30s
+        # Override global scrape timeout for this job.
+        scrape_timeout: 10s
+        # HTTP path from which metrics are fetched.
+        metrics_path: /metrics
+        # Protocol scheme: http or https.
+        scheme: http
+        static_configs:
+          - targets:
+              - localhost:9090
+            labels:
+              environment: local
+
+      - job_name: node
+        static_configs:
+          - targets:
+              - node-exporter:9100
+    ```
+
+    Each `job_name` must be unique across all scrape configurations. The `static_configs` key provides a list of target hosts and optional labels to attach to all scraped metrics from those targets.
+
+    <Note>
+      In addition to `static_configs`, Prometheus supports dynamic service discovery through many providers including Kubernetes, EC2, Consul, and others. Each provider is configured through its own `*_sd_configs` key within the scrape config.
+    </Note>
+  </Accordion>
+
+  <Accordion title="alerting">
+    The `alerting` block configures how Prometheus discovers and communicates with Alertmanager instances. Alert relabeling can be applied before alerts are dispatched.
+
+    ```yaml
+    alerting:
+      alert_relabel_configs:
+        - source_labels: [severity]
+          regex: info
+          action: drop
+      alertmanagers:
+        - static_configs:
+            - targets:
+                - alertmanager:9093
+          # Optional: override the path and scheme for alert pushes.
+          path_prefix: /
+          scheme: http
+          # TLS and authentication can also be configured here.
+    ```
+
+    Prometheus can discover Alertmanager instances using the same service discovery mechanisms available to scrape configs. This enables zero-configuration Alertmanager integration in dynamic environments.
+  </Accordion>
+
+  <Accordion title="remote_write and remote_read">
+    Prometheus supports writing scraped samples to and reading historical data from remote storage systems that implement the remote storage integration API.
+
+    ```yaml
+    remote_write:
+      - url: "https://remote-storage.example.com/write"
+        # Optional: authentication
+        basic_auth:
+          username: prometheus
+          password_file: /etc/prometheus/remote_password
+        # Optional: relabel samples before sending
+        write_relabel_configs:
+          - source_labels: [__name__]
+            regex: "expensive_metric.*"
+            action: drop
+
+    remote_read:
+      - url: "https://remote-storage.example.com/read"
+        # Only use remote read for queries that cannot be
+        # answered by local storage.
+        read_recent: false
+    ```
+
+    <Warning>
+      Remote write and remote read add latency and network overhead. Use write relabeling (`write_relabel_configs`) to drop high-cardinality or unnecessary metrics before they are sent to remote storage.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="runtime">
+    The `runtime` block configures runtime parameters that can be tuned for performance. Currently supports the Go garbage collector `GOGC` parameter.
+
+    ```yaml
+    runtime:
+      # Configure the Go garbage collector GOGC parameter.
+      # Lowering this number increases CPU usage.
+      # [ gogc: <int> | default = 75 ]
+      gogc: 75
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## HTTP client settings
+
+The `http_config` block is used within `scrape_configs`, `alertmanager_config`, and remote storage configs to configure authentication and TLS for outbound HTTP connections.
+
+```yaml
+# Basic authentication
+basic_auth:
+  username: myuser
+  password: mypassword
+  # Alternatively, read credentials from files:
+  # username_file: /etc/prometheus/username
+  # password_file: /etc/prometheus/password
+
+# Bearer token authentication
+authorization:
+  type: Bearer
+  credentials: <token>
+  # Or from a file:
+  # credentials_file: /etc/prometheus/token
+
+# OAuth 2.0 using client credentials grant
+oauth2:
+  client_id: prometheus
+  client_secret: secret
+  token_url: https://auth.example.com/oauth/token
+  scopes:
+    - metrics:read
+
+# TLS configuration for outbound connections
+tls_config:
+  ca_file: /etc/prometheus/ca.crt
+  cert_file: /etc/prometheus/client.crt
+  key_file: /etc/prometheus/client.key
+  insecure_skip_verify: false
+```
+
+## Value type reference
+
+The following placeholder types appear throughout the configuration schema:
+
+| Type | Description |
+|------|-------------|
+| `<boolean>` | `true` or `false` |
+| `<duration>` | e.g. `1d`, `1h30m`, `5m`, `10s` |
+| `<filename>` | Valid path in the current working directory |
+| `<labelname>` | Matches `[a-zA-Z_][a-zA-Z0-9_]*` |
+| `<labelvalue>` | Any string of Unicode characters |
+| `<secret>` | A string treated as a secret (e.g. passwords) |
+| `<size>` | Size with unit: `512MB`, `1GB`, etc. |
+| `<tmpl_string>` | A string that is template-expanded before use |

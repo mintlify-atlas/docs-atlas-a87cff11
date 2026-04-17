@@ -1,0 +1,230 @@
+---
+title: "Service Discovery: Automatically Finding Scrape Targets"
+description: "Automatically find and monitor scrape targets with static configs, file SD, HTTP SD, Kubernetes, Consul, EC2, Docker, DNS, GCE, and Azure discovery."
+---
+
+Prometheus needs to know what to scrape. Rather than requiring every target to be manually listed and kept up to date, Prometheus provides a rich set of service discovery (SD) mechanisms that automatically find targets and keep the target list current as your infrastructure changes. Once targets are discovered, relabeling lets you filter, rename, and reshape the metadata attached to each target before scraping begins.
+
+## Overview of SD mechanisms
+
+Prometheus supports discovery from many different sources. All SD mechanisms follow the same pattern: they provide a list of target groups, each with an address and a set of metadata labels prefixed with `__meta_<sdname>_`. You then use relabeling rules to extract what you need into the final label set that appears on scraped metrics.
+
+<CardGroup cols={3}>
+  <Card title="static_configs" icon="list">
+    Hardcode a fixed list of targets directly in the Prometheus configuration file. Best for small, stable environments.
+  </Card>
+  <Card title="file_sd_config" icon="file">
+    Read targets from YAML or JSON files on the local filesystem. Prometheus watches the files with inotify and reloads instantly on change — no Prometheus restart required.
+  </Card>
+  <Card title="http_sd_config" icon="globe">
+    Discover targets from any HTTP/HTTPS endpoint that returns a JSON target list. Prometheus polls the endpoint on a configurable refresh interval.
+  </Card>
+  <Card title="kubernetes_sd_config" icon="dharmachakra">
+    Discover pods, services, endpoints, nodes, and ingresses in a Kubernetes cluster using the Kubernetes API.
+  </Card>
+  <Card title="consul_sd_config" icon="server">
+    Discover services and their health information from a HashiCorp Consul catalog.
+  </Card>
+  <Card title="ec2_sd_config" icon="aws">
+    Discover AWS EC2 instances and their metadata, including tags, VPC information, and availability zones.
+  </Card>
+  <Card title="docker_sd_config" icon="docker">
+    Discover containers running on a Docker/Moby daemon, with container labels exposed as metadata.
+  </Card>
+  <Card title="dns_sd_config" icon="magnifying-glass">
+    Discover targets by querying DNS records (A, AAAA, or SRV). Useful for simple service registries backed by DNS.
+  </Card>
+  <Card title="gce_sd_config" icon="google">
+    Discover Google Compute Engine instances within a project, using instance metadata and tags.
+  </Card>
+  <Card title="azure_sd_config" icon="microsoft">
+    Discover Azure virtual machine instances and their metadata within a subscription.
+  </Card>
+</CardGroup>
+
+Beyond those above, Prometheus also ships with SD support for DigitalOcean, Eureka, Hetzner, Ionos, Linode, Marathon, Nomad, OpenStack, OVHcloud, PuppetDB, Scaleway, Triton, Uyuni, Vultr, Zookeeper (Serversets), and xDS, among others.
+
+## Static configuration
+
+The simplest way to define targets is with `static_configs`. Targets are listed directly in the Prometheus configuration file:
+
+```yaml
+scrape_configs:
+  - job_name: 'node'
+    static_configs:
+      - targets: ['localhost:9100', '10.0.0.1:9100']
+        labels:
+          env: 'production'
+```
+
+Static configs are suitable for small, stable environments where targets do not change frequently.
+
+## File-based service discovery
+
+`file_sd_config` reads target lists from YAML or JSON files. Prometheus watches the files using inotify and reloads the target list instantly when a file changes — no Prometheus restart or SIGHUP required.
+
+```yaml
+scrape_configs:
+  - job_name: 'file-sd-example'
+    file_sd_configs:
+      - files:
+          - '/etc/prometheus/targets/*.yaml'
+        refresh_interval: 5m
+```
+
+A YAML targets file looks like:
+
+```yaml
+- targets: ['10.0.0.1:9100', '10.0.0.2:9100']
+  labels:
+    datacenter: 'us-east-1'
+    role: 'node'
+```
+
+<Tip>
+  File-based SD is the recommended generic mechanism for integrating with custom or uncommon infrastructure. Configuration management systems like Chef or Puppet can generate target files via their templating systems, and Prometheus will pick up changes automatically.
+</Tip>
+
+## HTTP service discovery
+
+`http_sd_config` allows Prometheus to discover targets from any HTTP or HTTPS endpoint that returns a JSON payload. Unlike file-based SD which uses inotify for instant updates, HTTP SD polls the endpoint on a configurable `refresh_interval` (default: 1 minute).
+
+```yaml
+scrape_configs:
+  - job_name: 'http-sd-example'
+    http_sd_configs:
+      - url: 'http://my-sd-server:8080/targets'
+        refresh_interval: 60s
+```
+
+### Comparison: file-based SD vs HTTP SD
+
+| Feature | File SD | HTTP SD |
+|---|---|---|
+| Event-based updates | Yes, via inotify | No |
+| Update frequency | Instant | Following `refresh_interval` |
+| Format | YAML or JSON | JSON only |
+| Transport | Local file | HTTP/HTTPS |
+| Security | File-based permissions | TLS, basic auth, authorization header, OAuth2 |
+
+### HTTP SD endpoint requirements
+
+If you implement an HTTP SD endpoint, it must meet these requirements:
+
+- Respond to a `GET` request on each refresh interval.
+- Return HTTP `200` with `Content-Type: application/json`.
+- Return a UTF-8 formatted JSON body.
+- Return an empty list `[]` (not an error) when no targets should be transmitted.
+- Return the **full list** of targets on every response — incremental updates are not supported.
+
+Prometheus sends a `X-Prometheus-Refresh-Interval-Seconds` HTTP header with each request, indicating the configured refresh interval. Prometheus caches the target list and continues using the last successful list if a refresh fails; the `prometheus_sd_refresh_failures_total` counter tracks failures.
+
+<Note>
+  The URL to the HTTP SD endpoint is not considered secret. Authentication credentials should be passed via the supported mechanisms (TLS, basic auth, OAuth2, or authorization headers), not embedded in the URL.
+</Note>
+
+### HTTP SD response format
+
+```json
+[
+  {
+    "targets": [ "<host>", ... ],
+    "labels": {
+      "<labelname>": "<labelvalue>", ...
+    }
+  },
+  ...
+]
+```
+
+Example response:
+
+```json
+[
+    {
+        "targets": ["10.0.10.2:9100", "10.0.10.3:9100", "10.0.10.4:9100", "10.0.10.5:9100"],
+        "labels": {
+            "__meta_datacenter": "london",
+            "__meta_prometheus_job": "node"
+        }
+    },
+    {
+        "targets": ["10.0.40.2:9100", "10.0.40.3:9100"],
+        "labels": {
+            "__meta_datacenter": "london",
+            "__meta_prometheus_job": "alertmanager"
+        }
+    },
+    {
+        "targets": ["10.0.40.2:9093", "10.0.40.3:9093"],
+        "labels": {
+            "__meta_datacenter": "newyork",
+            "__meta_prometheus_job": "alertmanager"
+        }
+    }
+]
+```
+
+## Major SD mechanisms in detail
+
+<AccordionGroup>
+  <Accordion title="Kubernetes (kubernetes_sd_config)">
+    Discovers Kubernetes objects via the Kubernetes API server. Supports discovery of nodes, pods, services, endpoints, endpointslices, and ingresses. Each resource type exposes rich metadata as `__meta_kubernetes_*` labels, such as namespace, pod name, container name, annotations, and labels.
+
+    Kubernetes SD is the standard choice for Prometheus deployments in Kubernetes clusters.
+  </Accordion>
+
+  <Accordion title="Consul (consul_sd_config)">
+    Discovers services registered in a HashiCorp Consul catalog. Exposes service name, tags, node metadata, and health check status as `__meta_consul_*` labels. Useful for infrastructure using Consul for service registration.
+  </Accordion>
+
+  <Accordion title="AWS EC2 (ec2_sd_config)">
+    Discovers EC2 instances within an AWS region. Exposes instance metadata including instance ID, type, availability zone, VPC ID, subnet, security groups, and EC2 tags as `__meta_ec2_*` labels.
+
+    For large deployments where only a small proportion of instances are relevant, EC2 SD supports the `Filter` option on `DescribeInstances` as a performance optimization. The same filtering can always be achieved with relabeling alone.
+  </Accordion>
+
+  <Accordion title="Docker/Moby (docker_sd_config)">
+    Discovers containers running on a Docker daemon. Exposes container name, image, port bindings, and container labels as `__meta_docker_*` labels.
+  </Accordion>
+
+  <Accordion title="DNS (dns_sd_config)">
+    Discovers targets by querying DNS records of type A, AAAA, or SRV. The DNS name(s) to query are listed in the configuration. Suitable for simple environments where service registration is DNS-backed.
+  </Accordion>
+
+  <Accordion title="GCE (gce_sd_config)">
+    Discovers Google Compute Engine instances within a GCP project and zone. Exposes instance name, machine type, network, tags, labels, and other metadata as `__meta_gce_*` labels.
+  </Accordion>
+
+  <Accordion title="Azure (azure_sd_config)">
+    Discovers Azure virtual machine instances within a subscription. Exposes machine name, resource group, location, OS type, and tags as `__meta_azure_*` labels.
+  </Accordion>
+</AccordionGroup>
+
+## Relabeling
+
+All service discovery mechanisms expose their metadata as `__meta_<sdname>_<key>` labels. These labels exist only during the relabeling phase and are not attached to scraped metrics. Use `relabel_configs` in your scrape configuration to:
+
+- Select which targets to scrape (drop or keep based on metadata).
+- Rewrite the scrape address (`__address__`).
+- Map metadata into final metric labels.
+- Set the metrics path (`__metrics_path__`) or scheme (`__scheme__`).
+
+```yaml
+scrape_configs:
+  - job_name: 'kubernetes-pods'
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+```
+
+<Tip>
+  SD metadata is intentionally broad — the design philosophy is to expose all potentially useful information and let you choose what you need via relabeling, rather than baking assumptions into the SD mechanism itself.
+</Tip>

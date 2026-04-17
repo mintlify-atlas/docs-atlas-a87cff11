@@ -1,0 +1,358 @@
+---
+title: "PromQL Operators: Binary, Logical, and Aggregation"
+description: "Reference for PromQL operators: arithmetic, comparison, logical/set, vector matching with on/ignoring/group_left/group_right, and aggregation operators."
+---
+
+PromQL supports unary, binary, and aggregation operators that can combine scalars, instant vectors, and range vectors. Binary operators support flexible vector matching so you can join time series with different label sets. Aggregation operators collapse the dimensionality of a vector into summary values.
+
+## Unary operator
+
+The only unary operator is `-` (unary minus). Applied to a scalar, it returns the negated scalar. Applied to an instant vector, it negates each float sample value. For histogram samples, it inverts the sign of all bucket populations, the count, and the sum of observations; the resulting histogram is always a gauge histogram.
+
+## Binary operators
+
+### Arithmetic binary operators
+
+| Operator | Description |
+|----------|-------------|
+| `+` | Addition |
+| `-` | Subtraction |
+| `*` | Multiplication |
+| `/` | Division |
+| `%` | Modulo |
+| `^` | Power / exponentiation |
+
+Arithmetic operators follow [IEEE 754](https://en.wikipedia.org/wiki/IEEE_754) floating-point arithmetic, including `NaN`, `+Inf`, and `-Inf` handling.
+
+- **Scalar / scalar**: evaluates to a scalar.
+- **Vector / scalar**: the operator is applied to every sample in the vector.
+- **Vector / vector**: each entry in the left-hand side (LHS) is matched with its corresponding entry in the right-hand side (RHS). The metric name is dropped from the result.
+
+<Note>
+For vector/vector arithmetic, series with no matching partner on the other side are excluded from the result by default. See [Filling in missing matches](#filling-in-missing-matches) for how to override this.
+</Note>
+
+### Trigonometric binary operator
+
+`atan2` (based on Go's `math.Atan2`) works in radians and supports vector matching, unlike trigonometric functions. It only operates on float samples; histogram samples are removed from the result.
+
+### Histogram trim operators
+
+| Operator | Description |
+|----------|-------------|
+| `</` | Trim upper: remove observations above a threshold |
+| `>/` | Trim lower: remove observations below a threshold |
+
+Both operators require a native histogram on the LHS and a float threshold on the RHS. When the threshold falls between bucket boundaries, linear or exponential interpolation is used to estimate the trimmed count.
+
+### Comparison binary operators
+
+| Operator | Description |
+|----------|-------------|
+| `==` | Equal |
+| `!=` | Not equal |
+| `>` | Greater than |
+| `<` | Less than |
+| `>=` | Greater or equal |
+| `<=` | Less or equal |
+
+By default, comparison operators **filter**: vector elements for which the comparison is false are dropped. Adding `bool` after the operator changes the behavior — instead of filtering, it returns `0` (false) or `1` (true) for each element, and the metric name is dropped.
+
+```promql
+# Filter: keep only series where error rate exceeds 0.05
+http_errors_total > 0.05
+
+# Return 0/1 instead of filtering
+http_errors_total > bool 0.05
+```
+
+<Note>
+Between two scalars, the `bool` modifier is **required** — scalar comparisons cannot filter, they can only produce 0 or 1.
+</Note>
+
+### Logical / set binary operators
+
+These operators are defined only between instant vectors:
+
+| Operator | Description |
+|----------|-------------|
+| `and` | Intersection — keeps LHS elements that have a matching label set in RHS |
+| `or` | Union — all LHS elements plus RHS elements with no matching label set in LHS |
+| `unless` | Complement — keeps LHS elements that have **no** matching label set in RHS |
+
+```promql
+# Keep only request series that also have a matching error series
+http_requests_total and http_errors_total
+
+# All series from either metric
+http_requests_total or http_errors_total
+
+# Requests with no matching error series
+http_requests_total unless http_errors_total
+```
+
+Set operators work identically for float and histogram samples. Fill modifiers are not supported for set operators.
+
+## Vector matching
+
+When a binary operator is applied between two instant vectors, Prometheus finds a matching element in the RHS for each element in the LHS.
+
+### Matching keywords
+
+| Keyword | Behavior |
+|---------|----------|
+| `on(<label list>)` | Match only on the specified labels |
+| `ignoring(<label list>)` | Ignore the specified labels when matching |
+
+### Group modifiers
+
+| Modifier | Behavior |
+|----------|----------|
+| `group_left` | Many-to-one: LHS has higher cardinality |
+| `group_right` | One-to-many: RHS has higher cardinality |
+
+A label list can be passed to the group modifier to include additional labels from the "one" side in the result.
+
+<Warning>
+Group modifiers are advanced features. Often a correct use of `ignoring()` is sufficient and preferable. Group modifiers can only be used with arithmetic, comparison, and trigonometric operators — not with set operators.
+</Warning>
+
+### One-to-one vector matching
+
+Two entries match when they have exactly the same label set (or the same reduced label set after applying `on`/`ignoring`).
+
+Given these series:
+
+```text
+method_code:http_errors:rate5m{method="get", code="500"}  24
+method_code:http_errors:rate5m{method="get", code="404"}  30
+method_code:http_errors:rate5m{method="put", code="501"}  3
+method_code:http_errors:rate5m{method="post", code="500"} 6
+method_code:http_errors:rate5m{method="post", code="404"} 21
+
+method:http_requests:rate5m{method="get"}  600
+method:http_requests:rate5m{method="del"}  34
+method:http_requests:rate5m{method="post"} 120
+```
+
+The query:
+
+```promql
+method_code:http_errors:rate5m{code="500"} / ignoring(code) method:http_requests:rate5m
+```
+
+Returns the error rate for each method with a 500 status code. Without `ignoring(code)` there would be no match because the label sets differ. Methods `put` and `del` have no match and are excluded:
+
+```text
+{method="get"}  0.04   # 24 / 600
+{method="post"} 0.05   # 6 / 120
+```
+
+### Many-to-one and one-to-many vector matching
+
+When one side of the operation can match multiple elements on the other side, use `group_left` or `group_right` to declare which side has higher cardinality:
+
+```promql
+method_code:http_errors:rate5m / ignoring(code) group_left method:http_requests:rate5m
+```
+
+The LHS has multiple entries per `method` value, so `group_left` is used. Each RHS entry is matched with multiple LHS entries:
+
+```text
+{method="get", code="500"}  0.04    # 24 / 600
+{method="get", code="404"}  0.05    # 30 / 600
+{method="post", code="500"} 0.05    # 6 / 120
+{method="post", code="404"} 0.175   # 21 / 120
+```
+
+### Filling in missing matches
+
+<Note>
+Fill modifiers are **experimental** and require `--enable-feature=promql-binop-fill-modifiers`.
+</Note>
+
+By default, unmatched vector elements are excluded from the result. Fill modifiers allow you to provide a default float value for missing series:
+
+| Modifier | Behavior |
+|----------|----------|
+| `fill(<value>)` | Fill missing matches on either side |
+| `fill_left(<value>)` | Fill missing matches on the left side only |
+| `fill_right(<value>)` | Fill missing matches on the right side only |
+
+Fill modifiers must appear last after all other modifiers (`bool`, `on`, `ignoring`, `group_left`, `group_right`).
+
+```promql
+method_code:http_errors:rate5m{status="500"} / ignoring(code) fill(0) method:http_requests:rate5m
+```
+
+Result (methods `put` and `del` are now included):
+
+```text
+{method="get"}  0.04   #  24 / 600
+{method="put"}  +Inf   #   3 /   0 (missing right side filled with 0)
+{method="del"}  0      #   0 /  34 (missing left side filled with 0)
+{method="post"} 0.05   #   6 / 120
+```
+
+## Binary operator precedence
+
+From highest to lowest precedence:
+
+1. `^` (right-associative)
+2. `*`, `/`, `%`, `atan2`
+3. `+`, `-`
+4. `==`, `!=`, `<=`, `<`, `>=`, `>`
+5. `and`, `unless`
+6. `or`
+
+All operators at the same level are left-associative, except `^`. For example, `2 * 3 % 2` equals `(2 * 3) % 2`, while `2 ^ 3 ^ 2` equals `2 ^ (3 ^ 2)`.
+
+## Aggregation operators
+
+Aggregation operators reduce an instant vector to fewer elements by aggregating sample values across label dimensions.
+
+**Syntax:**
+
+```text
+<aggr-op> [without|by (<label list>)] ([parameter,] <vector expression>)
+```
+
+- `by (<labels>)` — keep only the listed labels in the output; all others are dropped.
+- `without (<labels>)` — drop the listed labels; all others are preserved.
+
+<AccordionGroup>
+
+<Accordion title="sum — calculate sum over dimensions">
+
+`sum(v)` sums sample values across all matching series. For example, to get total memory consumption per application and group across all instances:
+
+```promql
+sum without (instance) (memory_consumption_bytes)
+```
+
+Which is equivalent to:
+
+```promql
+sum by (application, group) (memory_consumption_bytes)
+```
+
+To get total consumption across everything:
+
+```promql
+sum(memory_consumption_bytes)
+```
+
+`sum` works for both float and histogram samples, but mixing the two types in a single aggregation is invalid.
+
+</Accordion>
+
+<Accordion title="avg — arithmetic average over dimensions">
+
+`avg(v)` computes the arithmetic mean of sample values. Like `sum`, it works for both float and histogram samples but not a mix of both.
+
+```promql
+avg by (job) (http_request_duration_seconds)
+```
+
+</Accordion>
+
+<Accordion title="min and max — minimum and maximum over dimensions">
+
+`min(v)` and `max(v)` return the smallest or largest value, respectively. They operate only on float samples; histogram samples are ignored. `NaN` is considered a minimum or maximum only when all aggregated values are `NaN`.
+
+```promql
+max by (instance) (cpu_usage_percent)
+min without (pod) (memory_usage_bytes)
+```
+
+</Accordion>
+
+<Accordion title="topk and bottomk — largest and smallest k elements">
+
+`topk(k, v)` and `bottomk(k, v)` return the `k` elements with the largest or smallest float sample values, preserving their original labels. They only operate on float samples; histogram samples are ignored.
+
+To get the 5 instances with the highest memory consumption:
+
+```promql
+topk(5, memory_consumption_bytes)
+```
+
+`by` and `without` bucket the input — `topk` then returns the top `k` within each bucket.
+
+</Accordion>
+
+<Accordion title="count — count elements in the vector">
+
+`count(v)` returns the number of elements (float or histogram samples) in the vector at the current timestamp.
+
+```promql
+count by (app) (instance_cpu_time_ns)
+```
+
+</Accordion>
+
+<Accordion title="count_values — count elements grouped by value">
+
+`count_values(label, v)` outputs one time series per unique sample value, adding the specified label with the unique value as its label value. Works for both float and histogram samples.
+
+```promql
+count_values("version", build_version)
+```
+
+</Accordion>
+
+<Accordion title="stddev and stdvar — standard deviation and variance">
+
+`stddev(v)` computes the population standard deviation of float samples. `stdvar(v)` computes the population variance. Both ignore histogram samples.
+
+```promql
+stddev by (job) (http_request_duration_seconds)
+stdvar by (job) (http_request_duration_seconds)
+```
+
+</Accordion>
+
+<Accordion title="quantile — φ-quantile over dimensions">
+
+`quantile(φ, v)` calculates the φ-quantile across float sample values (0 ≤ φ ≤ 1). Histogram samples are ignored. `NaN` is treated as the smallest possible value.
+
+```promql
+quantile(0.95, http_request_duration_seconds)
+```
+
+Special cases: `φ = NaN` → `NaN`; `φ < 0` → `-Inf`; `φ > 1` → `+Inf`.
+
+</Accordion>
+
+<Accordion title="group — return 1 for each group">
+
+`group(v)` returns `1` for every group that contains at least one value (float or histogram) at the current timestamp. Useful for building presence indicators.
+
+```promql
+group by (job) (up)
+```
+
+</Accordion>
+
+<Accordion title="limitk and limit_ratio — experimental sampling">
+
+<Note>
+`limitk` and `limit_ratio` are **experimental** and require `--enable-feature=promql-experimental-functions`.
+</Note>
+
+`limitk(k, v)` returns a deterministic pseudo-random subset of exactly `k` input samples, preserving original labels. Works for both float and histogram samples.
+
+```promql
+limitk(10, memory_consumption_bytes)
+```
+
+`limit_ratio(r, v)` returns approximately `r * 100%` of input samples (r between -1 and +1). A negative `r` selects the complement of the corresponding positive ratio.
+
+```promql
+limit_ratio(0.1, app_foo_metric_bar)   # ~10% of series
+limit_ratio(-0.9, app_foo_metric_bar)  # the remaining ~90%
+```
+
+</Accordion>
+
+</AccordionGroup>

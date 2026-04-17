@@ -1,0 +1,201 @@
+---
+title: "Alerting Rules: Define and Fire Prometheus Alerts"
+description: "Configure Prometheus alerting rules to detect conditions, manage pending and firing states, template annotations, and route notifications via Alertmanager."
+---
+
+Alerting rules let you define conditions based on PromQL expressions that, when true, cause Prometheus to mark an alert as active. Whenever an alert expression produces one or more result vector elements at a given evaluation time, the alert is considered active for each element's label set. Prometheus does not send notifications directly — active alerts are forwarded to Alertmanager, which handles deduplication, grouping, silencing, and routing to notification channels.
+
+## Defining alerting rules
+
+Alerting rules are configured in the same rule files as recording rules, referenced via `rule_files` in `prometheus.yml`. Rules are organized into named groups and evaluated at the group's configured interval.
+
+```yaml
+groups:
+- name: example
+  labels:
+    team: myteam
+  rules:
+  - alert: HighRequestLatency
+    expr: job:request_latency_seconds:mean5m{job="myjob"} > 0.5
+    for: 10m
+    keep_firing_for: 5m
+    labels:
+      severity: page
+    annotations:
+      summary: High request latency
+```
+
+### Alert rule fields
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `alert` | Yes | Name of the alert. Must be a valid label value. |
+| `expr` | Yes | PromQL expression. Each result element at evaluation time becomes a pending or firing alert. |
+| `for` | No | Duration the expression must be continuously true before the alert fires. Default: `0s`. |
+| `keep_firing_for` | No | Duration to keep the alert firing after the condition clears. Default: `0s`. |
+| `labels` | No | Additional labels to attach to the alert. Existing conflicting labels are overwritten. Values can be templated. |
+| `annotations` | No | Informational key-value pairs for notification content (e.g. summaries, runbook links). Values can be templated. |
+
+## Pending and firing states
+
+The `for` clause introduces a holding period before an alert transitions from pending to firing. This prevents transient spikes from triggering pages.
+
+```yaml
+rules:
+  # This alert fires immediately when the condition is true (no 'for' clause).
+  - alert: ProbeDown
+    expr: up == 0
+
+  # This alert must be continuously true for 10 minutes before firing.
+  - alert: HighRequestLatency
+    expr: job:request_latency_seconds:mean5m{job="myjob"} > 0.5
+    for: 10m
+    labels:
+      severity: page
+    annotations:
+      summary: High request latency
+```
+
+<Note>
+  An alert that has been active but has not yet satisfied its `for` duration is in the **pending** state. Once the duration is satisfied, it transitions to **firing**. Alerting rules without a `for` clause fire on the first evaluation where the condition is true.
+</Note>
+
+The `keep_firing_for` clause keeps an alert in the firing state for an additional duration after the triggering condition is no longer true. This helps prevent flapping alerts and false resolutions caused by momentary data gaps:
+
+```yaml
+- alert: HighRequestLatency
+  expr: job:request_latency_seconds:mean5m{job="myjob"} > 0.5
+  for: 10m
+  keep_firing_for: 5m
+  labels:
+    severity: page
+  annotations:
+    summary: High request latency
+```
+
+## Templating annotations and labels
+
+Label and annotation values can use Go template syntax to embed dynamic information from the alert context. The following variables are available in alert field templates:
+
+| Variable | Description |
+|----------|-------------|
+| `$labels` | Label key/value pairs of the alert instance |
+| `$value` | The numeric value of the PromQL expression result |
+| `$externalLabels` | The globally configured `external_labels` from `prometheus.yml` |
+| `$externalURL` | The external URL configured with `--web.external-url` |
+
+Template syntax for embedding values:
+
+```
+# Insert a label value from the firing element:
+{{ $labels.<labelname> }}
+
+# Insert the numeric expression value:
+{{ $value }}
+
+# Insert an external label:
+{{ $externalLabels.<labelname> }}
+```
+
+### Templating examples
+
+```yaml
+groups:
+- name: example
+  rules:
+
+  # Alert for any instance that is unreachable for >5 minutes.
+  - alert: InstanceDown
+    expr: up == 0
+    for: 5m
+    labels:
+      severity: page
+    annotations:
+      summary: "Instance {{ $labels.instance }} down"
+      description: "{{ $labels.instance }} of job {{ $labels.job }} has been down for more than 5 minutes."
+
+  # Alert for any instance that has a median request latency >1s.
+  - alert: APIHighRequestLatency
+    expr: api_http_request_latencies_second{quantile="0.5"} > 1
+    for: 10m
+    annotations:
+      summary: "High request latency on {{ $labels.instance }}"
+      description: "{{ $labels.instance }} has a median request latency above 1s (current value: {{ $value }}s)"
+```
+
+<Tip>
+  Use `$labels` in annotations to make alert notifications self-descriptive. Including both the instance name and the current metric value in the description makes it easier to triage without navigating to Prometheus directly.
+</Tip>
+
+## Sending alert notifications
+
+Prometheus forwards active alert states to Alertmanager, which handles notification routing, deduplication, grouping, and silencing. Configure Alertmanager targets in the `alerting` block of `prometheus.yml`:
+
+```yaml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+```
+
+Prometheus can also discover Alertmanager instances dynamically using any of its service discovery integrations. Alert relabeling (`alert_relabel_configs`) can be used to modify or drop alerts before they are sent:
+
+```yaml
+alerting:
+  alert_relabel_configs:
+    - source_labels: [severity]
+      regex: info
+      action: drop
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+```
+
+<Note>
+  Alertmanager adds notification capabilities that Prometheus itself does not provide: rate limiting, inhibition, silencing, and multi-receiver routing. Prometheus alerting rules define *what* is broken; Alertmanager controls *who* gets notified and *how*.
+</Note>
+
+## Limiting alert output
+
+A per-group limit on the number of alerts an alerting rule can produce is configurable using the `limit` field. When the limit is exceeded, all active, pending, and inactive alerts for the rule are cleared and the event is recorded as an evaluation error. No stale markers are written.
+
+```yaml
+groups:
+  - name: limited_alerts
+    limit: 100
+    rules:
+      - alert: HighErrorRate
+        expr: rate(http_errors_total[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+```
+
+## Inspecting alerts at runtime
+
+To view which alerts are currently active, navigate to the **Alerts** tab in the Prometheus web UI. This shows the exact label sets for which each defined alert is active, along with its current state (pending or firing).
+
+Prometheus also stores synthetic time series for active alerts in the form:
+
+```
+ALERTS{alertname="<alert name>", alertstate="<pending or firing>", <additional alert labels>}
+```
+
+The sample value is `1` while the alert is in an active state. When the alert deactivates, the series is marked stale.
+
+You can query these series directly in PromQL:
+
+```promql
+ALERTS{alertstate="firing"}
+```
+
+<CardGroup cols={2}>
+  <Card title="Recording rules" icon="circle-dot" href="/configuration/recording-rules">
+    Learn how to precompute expressions used in alert conditions.
+  </Card>
+  <Card title="TLS and authentication" icon="lock" href="/configuration/tls-authentication">
+    Secure communication between Prometheus and Alertmanager.
+  </Card>
+</CardGroup>

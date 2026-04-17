@@ -1,0 +1,746 @@
+---
+title: "Prometheus Metadata and Discovery API Endpoints"
+description: "Reference for series, label, target, rule, alert, and status endpoints that expose metadata, configuration, and runtime information from a Prometheus server."
+---
+
+Prometheus exposes a set of read-only API endpoints for discovering time series, exploring labels, inspecting scrape targets and loaded rules, and reading server status information. These endpoints are useful for building dashboards, tooling, and automation that needs to understand what data is available in Prometheus without executing full PromQL queries.
+
+<Note>
+  Metadata endpoints may return data for series that have no samples within the selected time range, or for series whose samples have been marked as deleted via the deletion API. The extent of additionally returned metadata is an implementation detail subject to change.
+</Note>
+
+---
+
+## Series — find time series by label matchers
+
+Returns the list of time series that match a given label set.
+
+```
+GET  /api/v1/series
+POST /api/v1/series
+```
+
+<Note>
+  The `start` and `end` times are approximate. Results may include label sets for series that have no samples in the given interval.
+</Note>
+
+### Parameters
+
+<ParamField query="match[]" type="series_selector" required>
+  Repeated series selector argument. At least one `match[]` argument must be provided. Use `POST` with `application/x-www-form-urlencoded` for large or dynamic sets of selectors.
+</ParamField>
+
+<ParamField query="start" type="rfc3339 | unix_timestamp">
+  Start timestamp. Optional.
+</ParamField>
+
+<ParamField query="end" type="rfc3339 | unix_timestamp">
+  End timestamp. Optional.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of returned series. Optional. `0` means disabled.
+</ParamField>
+
+### Example
+
+```bash
+curl -g 'http://localhost:9090/api/v1/series?' \
+  --data-urlencode 'match[]=up' \
+  --data-urlencode 'match[]=process_start_time_seconds{job="prometheus"}'
+```
+
+```json
+{
+   "status" : "success",
+   "data" : [
+      {
+         "__name__" : "up",
+         "job" : "prometheus",
+         "instance" : "localhost:9090"
+      },
+      {
+         "__name__" : "up",
+         "job" : "node",
+         "instance" : "localhost:9091"
+      },
+      {
+         "__name__" : "process_start_time_seconds",
+         "job" : "prometheus",
+         "instance" : "localhost:9090"
+      }
+   ]
+}
+```
+
+---
+
+## Labels — list label names
+
+Returns a list of all label names present in the TSDB.
+
+```
+GET  /api/v1/labels
+POST /api/v1/labels
+```
+
+### Parameters
+
+<ParamField query="start" type="rfc3339 | unix_timestamp">
+  Start timestamp. Optional.
+</ParamField>
+
+<ParamField query="end" type="rfc3339 | unix_timestamp">
+  End timestamp. Optional.
+</ParamField>
+
+<ParamField query="match[]" type="series_selector">
+  Repeated series selector. Filters the series from which label names are read. Optional.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of returned label names. Optional. `0` means disabled.
+</ParamField>
+
+### Example
+
+```bash
+curl 'localhost:9090/api/v1/labels'
+```
+
+```json
+{
+    "status": "success",
+    "data": [
+        "__name__",
+        "call",
+        "code",
+        "config",
+        "dialer_name",
+        "endpoint",
+        "event",
+        "goversion",
+        "handler",
+        "instance",
+        "interval",
+        "job",
+        "le",
+        "listener_name",
+        "name",
+        "quantile",
+        "reason",
+        "role",
+        "scrape_job",
+        "slice",
+        "version"
+    ]
+}
+```
+
+---
+
+## Label values — list values for a label name
+
+Returns a list of values for a given label name.
+
+```
+GET /api/v1/label/<label_name>/values
+```
+
+<Note>
+  Label names containing characters outside of letters, numbers, and colons must be encoded using the UTF-8 Values Escaping method. Prepend `U__` to the name, convert single underscores to double underscores, and replace all other characters with their hex UTF-8 codepoints surrounded by underscores. For example, `http.status_code` becomes `U__http_2e_status_code`.
+</Note>
+
+### Parameters
+
+<ParamField path="label_name" type="string" required>
+  The label name for which to retrieve values. May be UTF-8 escaped if the name contains `/` or other special characters.
+</ParamField>
+
+<ParamField query="start" type="rfc3339 | unix_timestamp">
+  Start timestamp. Optional.
+</ParamField>
+
+<ParamField query="end" type="rfc3339 | unix_timestamp">
+  End timestamp. Optional.
+</ParamField>
+
+<ParamField query="match[]" type="series_selector">
+  Repeated series selector to filter the series from which label values are read. Optional.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of returned label values. Optional. `0` means disabled.
+</ParamField>
+
+### Example
+
+```bash
+curl http://localhost:9090/api/v1/label/http_status_code/values
+```
+
+```json
+{
+   "status" : "success",
+   "data" : [
+      "200",
+      "504"
+   ]
+}
+```
+
+---
+
+## Targets — scrape target overview
+
+Returns an overview of the current state of Prometheus target discovery, including both active and dropped targets.
+
+```
+GET /api/v1/targets
+```
+
+`labels` represents the label set after relabeling. `discoveredLabels` contains the unmodified labels retrieved during service discovery before relabeling. Dropped targets are subject to the `keep_dropped_targets` limit if set.
+
+### Parameters
+
+<ParamField query="state" type="string">
+  Filter by target state: `active`, `dropped`, or `any`. An empty array is returned for the filtered-out category. Other values are ignored. Optional.
+</ParamField>
+
+<ParamField query="scrapePool" type="string">
+  Filter targets by scrape pool name. Optional.
+</ParamField>
+
+### Example
+
+```bash
+curl 'http://localhost:9090/api/v1/targets?state=active'
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "activeTargets": [
+      {
+        "discoveredLabels": {
+          "__address__": "127.0.0.1:9090",
+          "__metrics_path__": "/metrics",
+          "__scheme__": "http",
+          "job": "prometheus"
+        },
+        "labels": {
+          "instance": "127.0.0.1:9090",
+          "job": "prometheus"
+        },
+        "scrapePool": "prometheus",
+        "scrapeUrl": "http://127.0.0.1:9090/metrics",
+        "globalUrl": "http://example-prometheus:9090/metrics",
+        "lastError": "",
+        "lastScrape": "2017-01-17T15:07:44.723715405+01:00",
+        "lastScrapeDuration": 50688943,
+        "health": "up"
+      }
+    ],
+    "droppedTargets": []
+  }
+}
+```
+
+---
+
+## Rules — alerting and recording rules
+
+Returns a list of all currently loaded alerting and recording rules, including the active alerts fired by each alerting rule.
+
+```
+GET /api/v1/rules
+```
+
+### Parameters
+
+<ParamField query="type" type="string">
+  Filter by rule type: `alert` or `record`. When absent or empty, no filtering is applied.
+</ParamField>
+
+<ParamField query="rule_name[]" type="string">
+  Return only rules with the given rule name. Repeatable. Optional.
+</ParamField>
+
+<ParamField query="rule_group[]" type="string">
+  Return only rules belonging to the given rule group name. Repeatable. Optional.
+</ParamField>
+
+<ParamField query="file[]" type="string">
+  Return only rules loaded from the given filepath. Repeatable. Optional.
+</ParamField>
+
+<ParamField query="exclude_alerts" type="bool">
+  Return rules without their active alerts. Optional.
+</ParamField>
+
+<ParamField query="match[]" type="label_selector">
+  Return only rules whose configured labels satisfy the label selector. Rules matching any of the provided selectors are returned when the parameter is repeated. Optional.
+</ParamField>
+
+<ParamField query="group_limit" type="number">
+  Limit the number of rule groups returned per response. When the total exceeds this limit, a `groupNextToken` property is included in the response for pagination. Optional.
+</ParamField>
+
+<ParamField query="group_next_token" type="string">
+  Pagination token from a previous response. Must be used together with `group_limit`. Optional.
+</ParamField>
+
+### Example
+
+```bash
+curl http://localhost:9090/api/v1/rules
+```
+
+```json
+{
+    "data": {
+        "groups": [
+            {
+                "rules": [
+                    {
+                        "alerts": [
+                            {
+                                "activeAt": "2018-07-04T20:27:12.60602144+02:00",
+                                "annotations": {
+                                    "summary": "High request latency"
+                                },
+                                "labels": {
+                                    "alertname": "HighRequestLatency",
+                                    "severity": "page"
+                                },
+                                "state": "firing",
+                                "value": "1e+00"
+                            }
+                        ],
+                        "annotations": {
+                            "summary": "High request latency"
+                        },
+                        "duration": 600,
+                        "health": "ok",
+                        "labels": {
+                            "severity": "page"
+                        },
+                        "name": "HighRequestLatency",
+                        "query": "job:request_latency_seconds:mean5m{job=\"myjob\"} > 0.5",
+                        "type": "alerting"
+                    },
+                    {
+                        "health": "ok",
+                        "name": "job:http_inprogress_requests:sum",
+                        "query": "sum by (job) (http_inprogress_requests)",
+                        "type": "recording"
+                    }
+                ],
+                "file": "/rules.yaml",
+                "interval": 60,
+                "limit": 0,
+                "name": "example"
+            }
+        ]
+    },
+    "status": "success"
+}
+```
+
+---
+
+## Alerts — active alerts
+
+Returns a list of all currently active alerts fired by the Prometheus instance.
+
+```
+GET /api/v1/alerts
+```
+
+### Example
+
+```bash
+curl http://localhost:9090/api/v1/alerts
+```
+
+```json
+{
+    "data": {
+        "alerts": [
+            {
+                "activeAt": "2018-07-04T20:27:12.60602144+02:00",
+                "annotations": {},
+                "labels": {
+                    "alertname": "my-alert"
+                },
+                "state": "firing",
+                "value": "1e+00"
+            }
+        ]
+    },
+    "status": "success"
+}
+```
+
+---
+
+## Target metadata — per-target metric metadata
+
+Returns metadata about metrics currently scraped directly from targets. Metadata sent over Remote Write or OTLP is not included.
+
+<Note>
+  This endpoint is **experimental** and may change in future Prometheus releases.
+</Note>
+
+```
+GET /api/v1/targets/metadata
+```
+
+### Parameters
+
+<ParamField query="match_target" type="label_selectors">
+  Label selectors that match targets by their label set. All targets are selected if left empty. Optional.
+</ParamField>
+
+<ParamField query="metric" type="string">
+  A metric name to retrieve metadata for. All metric metadata is retrieved if left empty. Optional.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of targets to match. Optional.
+</ParamField>
+
+### Example
+
+```bash
+curl -G http://localhost:9091/api/v1/targets/metadata \
+    --data-urlencode 'metric=go_goroutines' \
+    --data-urlencode 'match_target={job="prometheus"}' \
+    --data-urlencode 'limit=2'
+```
+
+```json
+{
+  "status": "success",
+  "data": [
+    {
+      "target": {
+        "instance": "127.0.0.1:9090",
+        "job": "prometheus"
+      },
+      "type": "gauge",
+      "help": "Number of goroutines that currently exist.",
+      "unit": ""
+    },
+    {
+      "target": {
+        "instance": "127.0.0.1:9091",
+        "job": "prometheus"
+      },
+      "type": "gauge",
+      "help": "Number of goroutines that currently exist.",
+      "unit": ""
+    }
+  ]
+}
+```
+
+---
+
+## Metric metadata — metadata without target information
+
+Returns metadata about metrics currently scraped from targets, without attaching target information to each entry.
+
+<Note>
+  This endpoint is **experimental** and may change in future Prometheus releases.
+</Note>
+
+```
+GET /api/v1/metadata
+```
+
+### Parameters
+
+<ParamField query="limit" type="number">
+  Maximum number of metrics to return. Optional.
+</ParamField>
+
+<ParamField query="limit_per_metric" type="number">
+  Maximum number of metadata entries to return per metric. Optional.
+</ParamField>
+
+<ParamField query="metric" type="string">
+  A metric name to filter metadata for. All metric metadata is retrieved if left empty. Optional.
+</ParamField>
+
+### Example
+
+```bash
+curl -G http://localhost:9090/api/v1/metadata?limit=2
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "cortex_ring_tokens": [
+      {
+        "type": "gauge",
+        "help": "Number of tokens in the ring",
+        "unit": ""
+      }
+    ],
+    "http_requests_total": [
+      {
+        "type": "counter",
+        "help": "Number of HTTP requests",
+        "unit": ""
+      },
+      {
+        "type": "counter",
+        "help": "Amount of HTTP requests",
+        "unit": ""
+      }
+    ]
+  }
+}
+```
+
+<Note>
+  When multiple targets expose the same metric name with different `HELP` strings, all unique metadata objects appear in the list for that metric. Use `limit_per_metric=1` to return only one entry per metric.
+</Note>
+
+---
+
+## Status endpoints
+
+The following endpoints expose current Prometheus configuration and runtime state.
+
+### Config
+
+Returns the currently loaded configuration file as a YAML string. YAML comments are not included due to a limitation of the YAML library.
+
+```
+GET /api/v1/status/config
+```
+
+```bash
+curl http://localhost:9090/api/v1/status/config
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "yaml": "<content of the loaded config file in YAML>"
+  }
+}
+```
+
+### Flags
+
+Returns all command-line flag values that Prometheus was started with. All values are strings.
+
+```
+GET /api/v1/status/flags
+```
+
+```bash
+curl http://localhost:9090/api/v1/status/flags
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "alertmanager.notification-queue-capacity": "10000",
+    "alertmanager.timeout": "10s",
+    "log.level": "info",
+    "query.lookback-delta": "5m",
+    "query.max-concurrency": "20"
+  }
+}
+```
+
+### Runtime information
+
+Returns various runtime properties about the Prometheus server. Available since v2.14.
+
+```
+GET /api/v1/status/runtimeinfo
+```
+
+<Note>
+  The exact set of returned runtime properties may change without notice between Prometheus versions.
+</Note>
+
+```bash
+curl http://localhost:9090/api/v1/status/runtimeinfo
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "startTime": "2019-11-02T17:23:59.301361365+01:00",
+    "CWD": "/",
+    "hostname": "DESKTOP-717H17Q",
+    "serverTime": "2025-01-05T18:27:33Z",
+    "reloadConfigSuccess": true,
+    "lastConfigTime": "2019-11-02T17:23:59+01:00",
+    "timeSeriesCount": 873,
+    "corruptionCount": 0,
+    "goroutineCount": 48,
+    "GOMAXPROCS": 4,
+    "GOGC": "",
+    "GODEBUG": "",
+    "storageRetention": "15d"
+  }
+}
+```
+
+### Build information
+
+Returns build properties about the Prometheus server binary. All values are strings. Available since v2.14.
+
+```
+GET /api/v1/status/buildinfo
+```
+
+<Note>
+  The exact set of returned build properties may change without notice between Prometheus versions.
+</Note>
+
+```bash
+curl http://localhost:9090/api/v1/status/buildinfo
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "version": "2.13.1",
+    "revision": "cb7cbad5f9a2823a622aaa668833ca04f50a0ea7",
+    "branch": "master",
+    "buildUser": "julius@desktop",
+    "buildDate": "20191102-16:19:59",
+    "goVersion": "go1.13.1"
+  }
+}
+```
+
+### TSDB stats
+
+Returns cardinality statistics about the Prometheus TSDB. Available since v3.6.0.
+
+```
+GET /api/v1/status/tsdb
+```
+
+### Parameters
+
+<ParamField query="limit" type="number">
+  Limit the number of items returned per statistics set. Defaults to `10`. Maximum allowed value is `10000`. Optional.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="data" type="object" required>
+  <Expandable title="properties">
+    <ResponseField name="headStats" type="object">
+      Statistics about the TSDB head block: `numSeries`, `chunkCount`, `minTime` (milliseconds), `maxTime` (milliseconds).
+    </ResponseField>
+    <ResponseField name="seriesCountByMetricName" type="array">
+      List of `{name, value}` objects mapping metric names to their series count.
+    </ResponseField>
+    <ResponseField name="labelValueCountByLabelName" type="array">
+      List of `{name, value}` objects mapping label names to their distinct value count.
+    </ResponseField>
+    <ResponseField name="memoryInBytesByLabelName" type="array">
+      List of `{name, value}` objects mapping label names to memory used in bytes (sum of all value string lengths).
+    </ResponseField>
+    <ResponseField name="seriesCountByLabelValuePair" type="array">
+      List of `{name, value}` objects mapping label value pairs (e.g. `job=prometheus`) to their series count.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+```bash
+curl http://localhost:9090/api/v1/status/tsdb
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "headStats": {
+      "numSeries": 508,
+      "chunkCount": 937,
+      "minTime": 1591516800000,
+      "maxTime": 1598896800143
+    },
+    "seriesCountByMetricName": [
+      { "name": "net_conntrack_dialer_conn_failed_total", "value": 20 },
+      { "name": "prometheus_http_request_duration_seconds_bucket", "value": 20 }
+    ],
+    "labelValueCountByLabelName": [
+      { "name": "__name__", "value": 211 },
+      { "name": "event", "value": 3 }
+    ],
+    "memoryInBytesByLabelName": [
+      { "name": "__name__", "value": 8266 },
+      { "name": "instance", "value": 28 }
+    ],
+    "seriesCountByLabelValuePair": [
+      { "name": "job=prometheus", "value": 425 },
+      { "name": "instance=localhost:9090", "value": 425 }
+    ]
+  }
+}
+```
+
+### WAL replay status
+
+Returns information about the WAL replay progress. Available since v2.28.
+
+```
+GET /api/v1/status/walreplay
+```
+
+<Note>
+  This endpoint is available before the server has been marked ready, and is updated in real time to facilitate monitoring WAL replay progress during startup.
+</Note>
+
+<ResponseField name="data" type="object" required>
+  <Expandable title="properties">
+    <ResponseField name="min" type="number">
+      Minimum WAL segment index being replayed.
+    </ResponseField>
+    <ResponseField name="max" type="number">
+      Maximum WAL segment index to be replayed.
+    </ResponseField>
+    <ResponseField name="current" type="number">
+      Current WAL segment index being replayed.
+    </ResponseField>
+    <ResponseField name="state" type="string">
+      Replay state: `waiting`, `in progress`, or `done`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+```bash
+curl http://localhost:9090/api/v1/status/walreplay
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "min": 2,
+    "max": 5,
+    "current": 40,
+    "state": "in progress"
+  }
+}
+```

@@ -1,0 +1,239 @@
+---
+title: "Prometheus server: complete command-line flags reference"
+description: "Complete reference for every command-line flag accepted by the prometheus binary, organized by category with types, defaults, and usage examples."
+---
+
+The `prometheus` binary is the main Prometheus monitoring server. You configure it primarily through a YAML configuration file, but many runtime behaviors—such as the listen address, storage paths, retention policy, and query limits—can be controlled or overridden with command-line flags. This page documents every flag available in the current release.
+
+<AccordionGroup>
+
+  <Accordion title="General flags">
+
+    These flags control top-level help output, version information, and Go runtime tuning.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `-h`, `--help` | — | — | Show context-sensitive help. Also try `--help-long` and `--help-man`. |
+    | `--version` | — | — | Show application version. |
+    | `--auto-gomaxprocs` | bool | `true` | Automatically set `GOMAXPROCS` to match the Linux container CPU quota. |
+    | `--auto-gomemlimit` | bool | `true` | Automatically set `GOMEMLIMIT` to match the Linux container or system memory limit. |
+    | `--auto-gomemlimit.ratio` | float | `0.9` | The ratio of reserved `GOMEMLIMIT` memory relative to the detected maximum container or system memory. |
+    | `--enable-feature` | string(s) | — | Comma-separated feature names to enable. Can be repeated. See [feature flags documentation](https://prometheus.io/docs/prometheus/latest/feature_flags/) for valid options. |
+
+    ```bash
+    # Show help
+    prometheus --help
+
+    # Show version
+    prometheus --version
+
+    # Disable automatic GOMAXPROCS detection
+    prometheus --no-auto-gomaxprocs
+    ```
+
+  </Accordion>
+
+  <Accordion title="Configuration flags">
+
+    These flags control where Prometheus reads its configuration and how often it checks for changes.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--config.file` | string | `prometheus.yml` | Prometheus configuration file path. |
+    | `--config.auto-reload-interval` | duration | `30s` | Interval for checking and automatically reloading the configuration file upon detecting changes. |
+
+    ```bash
+    prometheus --config.file=/etc/prometheus/prometheus.yml \
+               --config.auto-reload-interval=60s
+    ```
+
+    <Note>
+      You can also trigger a configuration reload at runtime by sending a `SIGHUP` signal to the process or, if `--web.enable-lifecycle` is set, by `POST`-ing to `/-/reload`.
+    </Note>
+
+  </Accordion>
+
+  <Accordion title="Web flags">
+
+    These flags configure the HTTP server, including the listen address, external URL, TLS, CORS, and optional API endpoints.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--web.listen-address` | string(s) | `0.0.0.0:9090` | Address to listen on for UI, API, and telemetry. Can be repeated to listen on multiple addresses. |
+    | `--web.config.file` | string | — | [EXPERIMENTAL] Path to a configuration file that can enable TLS or authentication. |
+    | `--web.read-timeout` | duration | `5m` | Maximum duration before timing out a request read, and closing idle connections. |
+    | `--web.max-connections` | int | `512` | Maximum number of simultaneous connections across all listeners. |
+    | `--web.max-notifications-subscribers` | int | `16` | Maximum number of subscribers that can concurrently receive live notifications. New subscriptions are denied when the limit is reached. |
+    | `--web.external-url` | string | — | The URL under which Prometheus is externally reachable (e.g., behind a reverse proxy). Used to generate links back to Prometheus. If the URL includes a path, that path prefixes all HTTP endpoints. |
+    | `--web.route-prefix` | string | — | Prefix for all internal web endpoint routes. Defaults to the path portion of `--web.external-url`. |
+    | `--web.user-assets` | string | — | Path to a static asset directory served at `/user`. |
+    | `--web.enable-lifecycle` | bool | `false` | Enable shutdown and reload via HTTP request (`POST /-/quit` and `POST /-/reload`). |
+    | `--web.enable-admin-api` | bool | `false` | Enable API endpoints for admin control actions (e.g., deleting series, snapshots). |
+    | `--web.enable-remote-write-receiver` | bool | `false` | Enable the API endpoint that accepts remote write requests. |
+    | `--web.remote-write-receiver.accepted-protobuf-messages` | string | `prometheus.WriteRequest` | Protobuf message types to accept for remote write. Supported: `prometheus.WriteRequest`, `io.prometheus.write.v2.Request`. |
+    | `--web.enable-otlp-receiver` | bool | `false` | Enable the API endpoint that accepts OTLP write requests. |
+    | `--web.console.templates` | string | `consoles` | Path to the console template directory, served at `/consoles`. |
+    | `--web.console.libraries` | string | `console_libraries` | Path to the console library directory. |
+    | `--web.page-title` | string | `Prometheus Time Series Collection and Processing Server` | Document title displayed in the Prometheus web UI. |
+    | `--web.cors.origin` | string | `.*` | Regular expression for allowed CORS origins. The expression is fully anchored. |
+
+    ```bash
+    # Listen on a custom address and expose behind a reverse proxy
+    prometheus \
+      --web.listen-address=0.0.0.0:9090 \
+      --web.external-url=https://prometheus.example.com/ \
+      --web.enable-lifecycle
+
+    # Enable remote write and OTLP receivers
+    prometheus \
+      --web.enable-remote-write-receiver \
+      --web.enable-otlp-receiver
+    ```
+
+    <Warning>
+      Enabling `--web.enable-lifecycle` or `--web.enable-admin-api` exposes endpoints that can alter or stop the Prometheus process. Restrict access to these endpoints with a reverse proxy or firewall rule.
+    </Warning>
+
+  </Accordion>
+
+  <Accordion title="Storage flags (server mode)">
+
+    These flags control the local TSDB and remote storage behavior when running in server mode. Flags marked "Use with server mode only" have no effect in agent mode.
+
+    **Local TSDB**
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--storage.tsdb.path` | string | `data/` | Base path for metrics storage. Server mode only. |
+    | `--storage.tsdb.retention.time` | duration | — | [DEPRECATED] How long to retain samples. Defaults to `15d` if neither this nor `storage.tsdb.retention.size` is set. Prefer the `storage.tsdb.retention.time` field in the config file. Server mode only. |
+    | `--storage.tsdb.retention.size` | string | — | [DEPRECATED] Maximum bytes for stored blocks (e.g., `512MB`). Uses powers-of-2 units: B, KB, MB, GB, TB, PB, EB. Prefer the `storage.tsdb.retention.size` field in the config file. Server mode only. |
+    | `--storage.tsdb.no-lockfile` | bool | `false` | Do not create a lockfile in the data directory. Server mode only. |
+    | `--storage.tsdb.head-chunks-write-queue-size` | int | `0` | Size of the queue for writing head chunks to disk via memory-mapping. Set to `0` to disable the queue. Experimental. Server mode only. |
+    | `--storage.tsdb.delay-compact-file.path` | string | — | Path to a JSON file listing uploaded TSDB blocks (e.g., a Thanos shipper meta file). When set, TSDB delays compaction of level-1 blocks until they appear in this file. Server mode only. |
+
+    **Remote storage**
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--storage.remote.flush-deadline` | duration | `1m` | How long to wait when flushing samples on shutdown or config reload. |
+    | `--storage.remote.read-sample-limit` | int | `5e7` | Maximum number of samples returned by the remote read interface in a single query. Set to `0` for no limit. Ignored for streamed response types. Server mode only. |
+    | `--storage.remote.read-concurrent-limit` | int | `10` | Maximum number of concurrent remote read calls. Set to `0` for no limit. Server mode only. |
+    | `--storage.remote.read-max-bytes-in-frame` | int | `1048576` | Maximum bytes per frame for streaming remote read responses before marshalling. Server mode only. |
+
+    ```bash
+    prometheus \
+      --storage.tsdb.path=/var/lib/prometheus \
+      --storage.remote.flush-deadline=2m
+    ```
+
+    <Note>
+      Retention is now configured in `prometheus.yml` under the `storage.tsdb.retention` block (fields `time`, `size`, and `percentage`). The CLI flags for retention are deprecated.
+    </Note>
+
+  </Accordion>
+
+  <Accordion title="Agent mode flags">
+
+    When running with `--agent`, Prometheus operates in a stateless forwarding mode that scrapes targets and remote-writes data without storing a full local TSDB. These flags apply only in agent mode.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--agent` | bool | — | Run Prometheus in agent mode. |
+    | `--storage.agent.path` | string | `data-agent/` | Base path for agent WAL storage. Agent mode only. |
+    | `--storage.agent.wal-compression` | bool | `true` | Compress the agent WAL. If `false`, the compression type flag is ignored. Agent mode only. |
+    | `--storage.agent.retention.min-time` | duration | — | Minimum sample age before considering samples for deletion when the WAL is truncated. Agent mode only. |
+    | `--storage.agent.retention.max-time` | duration | — | Maximum sample age before forcibly deleting samples when the WAL is truncated. Agent mode only. |
+    | `--storage.agent.no-lockfile` | bool | `false` | Do not create a lockfile in the data directory. Agent mode only. |
+
+    ```bash
+    prometheus \
+      --agent \
+      --config.file=/etc/prometheus/agent.yml \
+      --storage.agent.path=/var/lib/prometheus-agent
+    ```
+
+  </Accordion>
+
+  <Accordion title="Rules flags">
+
+    These flags tune alerting rule behavior, including outage tolerance and how quickly alerts are re-sent. All flags apply to server mode only.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--rules.alert.for-outage-tolerance` | duration | `1h` | Maximum Prometheus outage duration for which the `for` state of an alert is restored on restart. Server mode only. |
+    | `--rules.alert.for-grace-period` | duration | `10m` | Minimum time between an alert firing and its restored `for` state. Applies only to alerts whose `for` duration exceeds this value. Server mode only. |
+    | `--rules.alert.resend-delay` | duration | `1m` | Minimum time to wait before resending an alert to Alertmanager. Server mode only. |
+    | `--rules.max-concurrent-evals` | int | `4` | Global concurrency limit for independent rules that can evaluate in parallel. When changing this, consider adjusting `--query.max-concurrency` accordingly. Server mode only. |
+
+    ```bash
+    prometheus \
+      --rules.alert.for-outage-tolerance=2h \
+      --rules.alert.resend-delay=30s \
+      --rules.max-concurrent-evals=8
+    ```
+
+  </Accordion>
+
+  <Accordion title="Alertmanager flags">
+
+    These flags control how Prometheus dispatches notifications to Alertmanager. All flags apply to server mode only.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--alertmanager.notification-queue-capacity` | int | `10000` | Capacity of the queue for pending Alertmanager notifications. Server mode only. |
+    | `--alertmanager.notification-batch-size` | int | `256` | Maximum number of notifications per batch sent to Alertmanager. Server mode only. |
+    | `--alertmanager.drain-notification-queue-on-shutdown` | bool | `true` | Send any pending Alertmanager notifications before shutting down. If `false`, pending notifications are dropped on shutdown. Server mode only. |
+
+    ```bash
+    prometheus \
+      --alertmanager.notification-queue-capacity=20000 \
+      --alertmanager.drain-notification-queue-on-shutdown=true
+    ```
+
+  </Accordion>
+
+  <Accordion title="Query flags">
+
+    These flags set limits on query evaluation, concurrency, and the lookback window. All flags apply to server mode only.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--query.lookback-delta` | duration | `5m` | Maximum lookback duration for retrieving metrics during expression evaluations and federation. Server mode only. |
+    | `--query.timeout` | duration | `2m` | Maximum time a query may take before being aborted. Server mode only. |
+    | `--query.max-concurrency` | int | `20` | Maximum number of queries evaluated concurrently. Server mode only. |
+    | `--query.max-samples` | int | `50000000` | Maximum number of samples a single query can load into memory. Queries that exceed this limit fail. Server mode only. |
+
+    ```bash
+    prometheus \
+      --query.timeout=5m \
+      --query.max-concurrency=40 \
+      --query.max-samples=100000000
+    ```
+
+    <Tip>
+      If you increase `--rules.max-concurrent-evals`, consider increasing `--query.max-concurrency` proportionally so that concurrent rule evaluations do not exhaust the query concurrency budget.
+    </Tip>
+
+  </Accordion>
+
+  <Accordion title="Logging flags">
+
+    These flags control the verbosity and format of log output.
+
+    | Flag | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `--log.level` | string | `info` | Minimum log severity to emit. One of: `debug`, `info`, `warn`, `error`. |
+    | `--log.format` | string | `logfmt` | Output format for log messages. One of: `logfmt`, `json`. |
+
+    ```bash
+    # Structured JSON logging at debug level
+    prometheus --log.level=debug --log.format=json
+    ```
+
+    <Note>
+      Prometheus v3 uses `log/slog` internally, which changes the key names and structure of log output compared to Prometheus v2. See the [migration guide](/migration) for example output.
+    </Note>
+
+  </Accordion>
+
+</AccordionGroup>

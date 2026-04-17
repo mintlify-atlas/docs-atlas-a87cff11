@@ -1,0 +1,257 @@
+---
+title: "Opt-In and Experimental Feature Flags in Prometheus"
+description: "Enable experimental Prometheus features with --enable-feature, including exemplar storage, native histograms, PromQL extensions, and OTLP delta ingestion."
+---
+
+Prometheus provides a set of features that are disabled by default because they are experimental, introduce breaking changes, or are still being stabilized. You can opt into any of them using the `--enable-feature` flag. Their behavior may change in future releases, which will be communicated via the [release changelog](https://github.com/prometheus/prometheus/blob/main/CHANGELOG.md).
+
+To enable one or more features, pass a comma-separated list of feature names:
+
+```bash
+prometheus --enable-feature=exemplar-storage,native-histograms
+```
+
+Features may be enabled by default in future versions once they are considered stable.
+
+## All feature flags
+
+<AccordionGroup>
+  <Accordion title="exemplar-storage">
+    **Flag:** `--enable-feature=exemplar-storage`
+
+    [OpenMetrics](https://github.com/prometheus/OpenMetrics/blob/v1.0.0/specification/OpenMetrics.md#exemplars) introduces the ability for scrape targets to add exemplars to certain metrics. Exemplars are references to data outside of the MetricSet — a common use case is trace IDs from distributed tracing systems.
+
+    Exemplar storage is implemented as a fixed-size circular buffer that stores exemplars in memory for all series. When enabled, Prometheus stores exemplars scraped from targets and appends them to the WAL for local persistence for the WAL duration. An exemplar with just a `trace_id=<jaeger-trace-id>` uses roughly 100 bytes of memory.
+
+    The `storage.exemplars` block in the configuration file controls the size of the circular buffer by number of exemplars.
+  </Accordion>
+
+  <Accordion title="memory-snapshot-on-shutdown">
+    **Flag:** `--enable-feature=memory-snapshot-on-shutdown`
+
+    Takes a snapshot of the chunks that are in memory along with series information when shutting down, and stores it on disk. On the next startup, Prometheus restores memory state from this snapshot and m-mapped chunks, requiring only a partial WAL replay for the parts of the WAL not covered by the snapshot.
+
+    This reduces Prometheus startup time, which is especially useful for servers with large head chunks in memory.
+  </Accordion>
+
+  <Accordion title="extra-scrape-metrics (deprecated)">
+    **Flag:** `--enable-feature=extra-scrape-metrics`
+
+    <Warning>
+      This feature flag is deprecated. Use the `extra_scrape_metrics` configuration option instead, available at both global and scrape-config level. The feature flag will be removed in a future major version.
+    </Warning>
+
+    When enabled, Prometheus stores additional per-instance time series on each scrape:
+
+    - `scrape_timeout_seconds` — the configured `scrape_timeout` for a target. Compare with `scrape_duration_seconds` to see how close targets are to timing out.
+    - `scrape_sample_limit` — the configured `sample_limit` for a target. Note: this can be zero if no limit is configured, which causes `scrape_samples_post_metric_relabeling / scrape_sample_limit` to return `+Inf`. Use `scrape_samples_post_metric_relabeling / (scrape_sample_limit > 0)` to query only targets with a limit set.
+    - `scrape_body_size_bytes` — the uncompressed size of the most recent scrape response, if successful. Scrapes that fail because `body_size_limit` is exceeded report `-1`; other failures report `0`.
+  </Accordion>
+
+  <Accordion title="promql-per-step-stats">
+    **Flag:** `--enable-feature=promql-per-step-stats`
+
+    When enabled, passing `stats=all` in a query request returns per-step statistics. Currently limited to `totalQueryableSamples`.
+
+    When this feature is disabled in either the engine or the query, per-step statistics are not computed at all.
+  </Accordion>
+
+  <Accordion title="promql-experimental-functions">
+    **Flag:** `--enable-feature=promql-experimental-functions`
+
+    Enables PromQL functions that are considered experimental. These functions might change their name, syntax, or semantics in future releases, or be removed entirely. Use with caution in production alerting rules.
+  </Accordion>
+
+  <Accordion title="created-timestamp-zero-ingestion">
+    **Flag:** `--enable-feature=created-timestamp-zero-ingestion`
+
+    <Note>
+      The CreatedTimestamp feature was renamed to StartTimestamp for consistency. The flag retains the old name for stability.
+    </Note>
+
+    Enables ingestion of start timestamps. Start timestamps are injected as 0-valued samples when appropriate. See the [PromCon talk](https://youtu.be/nWf0BfQ5EEA) for details.
+
+    Prometheus supports start timestamps from `PrometheusProto` and `OpenMetrics1.0.0`. The `PrometheusProto` format is recommended because OpenMetrics 1.0 shares start timestamp information as a `<metric>_created` metric, which is expensive to parse and can pollute your Prometheus with extra `_created` metrics.
+
+    When this feature is enabled, Prometheus changes the global `scrape_protocols` default to `[PrometheusProto, OpenMetricsText1.0.0, OpenMetricsText0.0.1, PrometheusText0.0.4]`, negotiating the Prometheus Protobuf protocol first (unless `scrape_protocols` is set explicitly).
+
+    Start timestamps must also be exposed by the application being scraped.
+  </Accordion>
+
+  <Accordion title="st-storage">
+    **Flag:** `--enable-feature=st-storage`
+
+    Enables storage of start timestamps (ST) per sample, through WAL, TSDB/Agent, and Remote Write 2.0. This preserves the exact ST value as presented from scrape and receive protocols, and is intended as a future replacement for `created-timestamp-zero-ingestion`.
+
+    <Warning>
+      This is highly experimental with known limitations:
+      - Introduces a new WAL record type (SamplesV2) that can only be replayed with Prometheus 3.11 or later.
+      - For persistent block storage support, you must manually opt in to the XOR2 chunk format via the `xor2-encoding` flag.
+      - ST for native histograms and NHCBs is not yet implemented.
+      - PromQL use of ST is out of scope for this feature.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="concurrent-rule-eval">
+    **Flag:** `--enable-feature=concurrent-rule-eval`
+
+    By default, rule groups execute concurrently but rules within a group execute sequentially, because a rule can use the output of a preceding rule as input. When `concurrent-rule-eval` is enabled, rules within a group that have no detectable dependency on other rules in the same group are evaluated concurrently.
+
+    This can improve rule group evaluation latency and resource utilization at the cost of increased concurrent query load. The number of concurrent rule evaluations is configured with `--rules.max-concurrent-rule-evals` (default: `4`).
+  </Accordion>
+
+  <Accordion title="old-ui">
+    **Flag:** `--enable-feature=old-ui`
+
+    Falls back to serving the old Prometheus 2.x web UI instead of the new UI introduced in Prometheus 3.0. The new UI is a complete rewrite aimed at being cleaner and more modern, but is not yet fully feature-complete. Use this flag if you prefer the legacy UI while the new UI matures.
+  </Accordion>
+
+  <Accordion title="metadata-wal-records">
+    **Flag:** `--enable-feature=metadata-wal-records`
+
+    When enabled, Prometheus stores metadata in memory and tracks metadata changes as WAL records on a per-series basis.
+
+    This feature must be enabled if you want to send metadata using Remote Write 2.0.
+  </Accordion>
+
+  <Accordion title="delayed-compaction">
+    **Flag:** `--enable-feature=delayed-compaction`
+
+    Adds a random offset of up to 10% of the chunk range to the Head compaction start time. This helps Prometheus instances avoid simultaneous compactions and reduces load on shared resources (for example, cloud storage backends shared by multiple Prometheus instances).
+
+    Only auto Head compactions and operations directly resulting from them are subject to this delay. In the event of multiple consecutive Head compactions being possible, only the first compaction experiences the delay. Despite the delay, blocks produced are time-aligned in the same manner as they would be without the delay.
+  </Accordion>
+
+  <Accordion title="promql-delayed-name-removal">
+    **Flag:** `--enable-feature=promql-delayed-name-removal`
+
+    Changes the way the `__name__` label is removed from PromQL query results. Specifically, removal is delayed to the last step of query evaluation rather than happening every time an expression or function creates derived metrics.
+
+    This allows optionally preserving the `__name__` label via `label_replace` and `label_join`, and helps prevent the "vector cannot contain metrics with the same labelset" error when applying a regex-matcher to the `__name__` label.
+
+    Note that evaluating parts of a query separately (for example, analyzing intermediate results) can still trigger labelset collisions. Queries that refer to the already-removed `__name__` label may change behavior with this flag set.
+  </Accordion>
+
+  <Accordion title="auto-reload-config">
+    **Flag:** `--enable-feature=auto-reload-config`
+
+    Prometheus automatically reloads its configuration file at a specified interval. The interval is defined by `--config.auto-reload-interval` (default: `30s`).
+
+    Reloads are triggered by detecting changes in the checksum of the main configuration file or any referenced files (rule files, scrape configs). To ensure consistency during reloads, update these files atomically.
+  </Accordion>
+
+  <Accordion title="otlp-deltatocumulative">
+    **Flag:** `--enable-feature=otlp-deltatocumulative`
+
+    When enabled, Prometheus converts OTLP metrics from delta temporality to their cumulative equivalent instead of dropping them. This cannot be enabled together with `otlp-native-delta-ingestion`.
+
+    Uses [deltatocumulative](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/deltatocumulativeprocessor) from the OpenTelemetry collector with its default settings.
+
+    <Warning>
+      Delta conversion keeps in-memory state per series. When Prometheus restarts, this state is lost and aggregation starts from zero, resulting in a counter reset in the cumulative series. This state is periodically cleared of inactive series. Enabling this feature can negatively impact performance because the in-memory state is mutex-guarded. Cumulative-only OTLP requests are not affected.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="otlp-native-delta-ingestion">
+    **Flag:** `--enable-feature=otlp-native-delta-ingestion`
+
+    Allows native ingestion of delta OTLP metrics, storing raw sample values without conversion to cumulative. This cannot be enabled together with `otlp-deltatocumulative`.
+
+    Currently the `StartTimeUnixNano` field is ignored, and deltas are given the unknown metric metadata type. Delta support is in an early stage; the ingestion and querying process may change over time.
+
+    <Warning>
+      Standard PromQL counter functions like `rate()` and `increase()` are designed for cumulative metrics and will produce incorrect results with delta metrics. To get similar results for delta metrics, use `sum_over_time(delta_metric[<range>])` for a sum of delta values, or `sum_over_time(delta_metric[<range>]) / <range>` for a per-second rate.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="promql-duration-expr">
+    **Flag:** `--enable-feature=promql-duration-expr`
+
+    Allows arithmetic expressions to be used in time durations in range queries and offset durations.
+
+    In range queries:
+    ```
+    rate(http_requests_total[5m * 2])      # 10 minute range
+    rate(http_requests_total[(5+2) * 1m])  # 7 minute range
+    ```
+
+    In offset durations:
+    ```
+    http_requests_total offset (1h / 2)          # 30 minute offset
+    http_requests_total offset ((2 ^ 3) * 1m)   # 8 minute offset
+    ```
+
+    When using offset with duration expressions, the expression must be wrapped in parentheses. The `step()` function resolves to the step width (0s for instant queries), and `range()` resolves to the full query range (end time minus start time). `min()` and `max()` can compare two duration expressions.
+
+    Supported operators: `+`, `-`, `*`, `/`, `%`, `^`.
+  </Accordion>
+
+  <Accordion title="type-and-unit-labels">
+    **Flag:** `--enable-feature=type-and-unit-labels`
+
+    Prometheus injects additional reserved `__type__` and `__unit__` labels sourced from the metadata structures of existing scrape and ingestion formats (OpenMetrics Text, Prometheus Text, Prometheus Proto, Remote Write 2, OTLP). User-provided labels with these names are overridden.
+
+    The PromQL layer handles these labels the same way `__name__` is handled — dropped on certain operations and affected by `promql-delayed-name-removal`.
+
+    This is especially useful for selecting metrics based on type or unit, and for handling series with the same metric name but different types and units (for example, native histogram migrations or OTLP metrics without translation).
+  </Accordion>
+
+  <Accordion title="use-uncached-io">
+    **Flag:** `--enable-feature=use-uncached-io`
+
+    <Note>
+      Experimental. Available on Linux only.
+    </Note>
+
+    Makes chunk writes bypass the page cache using direct I/O. The primary goal is to reduce confusion around page-cache behavior and prevent over-allocation of memory in response to misleading cache growth.
+  </Accordion>
+
+  <Accordion title="xor2-encoding">
+    **Flag:** `--enable-feature=xor2-encoding`
+
+    <Warning>
+      This is a highly experimental and risky setting:
+      - Chunks encoded with XOR2 **cannot be read by older Prometheus versions** that do not support the encoding. Once enabled and data is written, you must **manually delete blocks from disk** before downgrading, otherwise Prometheus will return errors on all queries.
+      - The encoding format may change in any Prometheus version. All persistent block data will be lost between versions.
+      - Downstream tools and long-term storage systems (for example, Thanos sidecar) may not yet support this encoding.
+    </Warning>
+
+    Enables the new XOR2 chunk encoding for float samples, which provides better disk compression than the default XOR encoding for typical Prometheus workloads. This format also supports storing Start Timestamps (ST).
+  </Accordion>
+
+  <Accordion title="promql-extended-range-selectors">
+    **Flag:** `--enable-feature=promql-extended-range-selectors`
+
+    Enables experimental `anchored` and `smoothed` modifiers for PromQL range and instant selectors, providing more control over how range boundaries are handled in functions like `rate` and `increase`, especially with missing or irregular data.
+
+    **`anchored`** — uses the most recent sample (within the lookback delta) at the beginning of the range, or the first sample within the range if no sample exists within the lookback delta. No extrapolation or interpolation is applied. Works with `resets`, `changes`, `rate`, `increase`, and `delta`.
+
+    ```
+    increase(http_requests_total[5m] anchored)
+    ```
+
+    **`smoothed`** — linearly interpolates values at range boundaries using sample values before and after the boundaries. For instant selectors, values are linearly interpolated at the evaluation timestamp. Works with `rate`, `increase`, and `delta`.
+
+    ```
+    rate(http_requests_total[step()] smoothed)
+    ```
+
+    <Warning>
+      The `smoothed` modifier requires samples after the evaluation interval. Using it directly in alerting or recording rules will typically under-estimate the result since future samples are not available at evaluation time. Apply a `query_offset` to the rule group to ensure the calculation window is fully in the past.
+    </Warning>
+
+    Native histograms and subqueries are not supported by extended range selectors.
+  </Accordion>
+
+  <Accordion title="promql-binop-fill-modifiers">
+    **Flag:** `--enable-feature=promql-binop-fill-modifiers`
+
+    Enables experimental `fill()`, `fill_left()`, and `fill_right()` modifiers for PromQL binary operators. These modifiers allow filling in missing matches on either side of a binary operation with a provided default sample value.
+
+    ```
+    rate(successful_requests[5m])
+    + fill(0)
+    rate(failed_requests[5m])
+    ```
+  </Accordion>
+</AccordionGroup>

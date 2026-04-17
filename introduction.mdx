@@ -1,0 +1,64 @@
+---
+title: "Introduction to Prometheus: Monitoring and Alerting"
+description: "Prometheus is a systems and service monitoring system that collects metrics from configured targets, evaluates rule expressions, and triggers alerts."
+---
+
+Prometheus is a [Cloud Native Computing Foundation](https://cncf.io/) project that collects metrics from configured targets at given intervals, evaluates rule expressions, displays the results, and can trigger alerts when specified conditions are observed. It is designed for reliability and operates as a standalone server with no dependency on distributed storage, making each node fully autonomous.
+
+## Key features
+
+Prometheus distinguishes itself from other metrics and monitoring systems through several core capabilities:
+
+<CardGroup cols={2}>
+  <Card title="Multi-dimensional data model" icon="table-cells">
+    Time series are defined by a metric name and a set of key/value labels, allowing flexible and precise data modeling.
+  </Card>
+  <Card title="PromQL" icon="magnifying-glass-chart">
+    A powerful and flexible query language that lets you leverage the full dimensionality of your data.
+  </Card>
+  <Card title="Autonomous single-server nodes" icon="server">
+    No dependency on distributed storage — each Prometheus server node is self-contained and fully operational on its own.
+  </Card>
+  <Card title="HTTP pull model" icon="arrow-down-to-line">
+    Prometheus scrapes metrics by pulling from HTTP endpoints exposed by your targets, giving you control over collection.
+  </Card>
+  <Card title="Push gateway support" icon="arrow-up-from-line">
+    Short-lived batch jobs can push time series to an intermediary gateway, which Prometheus then scrapes.
+  </Card>
+  <Card title="Service discovery" icon="radar">
+    Targets are discovered automatically via service discovery integrations or defined through static configuration.
+  </Card>
+  <Card title="Graphing and dashboarding" icon="chart-line">
+    Multiple modes of graphing and dashboarding support are available, including a built-in expression browser.
+  </Card>
+  <Card title="Federation" icon="network-wired">
+    Support for hierarchical and horizontal federation allows you to scale Prometheus across large infrastructures.
+  </Card>
+</CardGroup>
+
+## Architecture
+
+Prometheus uses a pull-based model: it scrapes metrics from HTTP endpoints exposed by instrumented services or exporters. A single Prometheus server stores all collected time series in a local time series database and evaluates alerting and recording rules on a configured schedule.
+
+The architecture involves several components working together — the Prometheus server, client libraries that instrument your application code, push gateways for ephemeral jobs, exporters for third-party systems, and Alertmanager for handling notifications.
+
+<Note>
+  Each Prometheus server is designed to be autonomous. You do not need a shared database or coordination layer between servers. This simplicity makes Prometheus reliable and straightforward to operate.
+</Note>
+
+## Explore the documentation
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install Prometheus using precompiled binaries, Docker, or from source.
+  </Card>
+  <Card title="Getting started" icon="rocket" href="/getting-started">
+    Follow a hands-on tutorial to download, configure, and run Prometheus.
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/configuration/overview">
+    Learn how to configure scrape targets, rules, and alerting.
+  </Card>
+  <Card title="PromQL" icon="terminal" href="/querying/basics">
+    Query your time series data using Prometheus's expression language.
+  </Card>
+</CardGroup>

@@ -1,0 +1,226 @@
+---
+title: "PromQL Query Examples: Rates, Aggregations, Histograms"
+description: "Practical PromQL examples: label filtering, rate calculations, topk aggregations, ratio queries, histogram quantiles, and disk exhaustion forecasting."
+---
+
+The examples below cover the most common PromQL patterns used in production monitoring. Each example is drawn directly from real Prometheus metrics conventions and demonstrates a specific technique. Start with simple selectors and work toward more complex aggregations and histogram queries.
+
+## Simple time series selection
+
+Return all time series with the metric `http_requests_total`:
+
+```promql
+http_requests_total
+```
+
+Filter to a specific job and handler:
+
+```promql
+http_requests_total{job="apiserver", handler="/api/comments"}
+```
+
+Return the past 5 minutes of data for the same selector as a range vector (viewable in the "Console" tab, not directly graphable):
+
+```promql
+http_requests_total{job="apiserver", handler="/api/comments"}[5m]
+```
+
+## Filtering by label using regular expressions
+
+Select time series only for jobs whose name ends with `server`:
+
+```promql
+http_requests_total{job=~".*server"}
+```
+
+Exclude all HTTP 4xx status codes:
+
+```promql
+http_requests_total{status!~"4.."}
+```
+
+Select time series for `staging`, `testing`, and `development` environments, excluding `GET` requests:
+
+```promql
+http_requests_total{environment=~"staging|testing|development",method!="GET"}
+```
+
+## Subqueries
+
+Return the 5-minute rate of `http_requests_total` for the past 30 minutes at 1-minute resolution:
+
+```promql
+rate(http_requests_total[5m])[30m:1m]
+```
+
+A nested subquery — the outer `max_over_time` uses the default resolution on the inner `deriv(rate(...))` subquery:
+
+```promql
+max_over_time(deriv(rate(distance_covered_total[5s])[30s:5s])[10m:])
+```
+
+<Note>
+Use subqueries only when necessary — they add computation overhead. If you find yourself nesting deeply, consider whether a recording rule would be more appropriate.
+</Note>
+
+## Rate calculations
+
+### Per-second HTTP request rate
+
+Return the per-second average rate of HTTP requests over the last 5 minutes for all matching time series:
+
+```promql
+rate(http_requests_total[5m])
+```
+
+### Sum rates across instances, preserving job dimension
+
+Sum the per-second request rate over all instances, keeping the `job` label:
+
+```promql
+sum by (job) (
+  rate(http_requests_total[5m])
+)
+```
+
+## Aggregations
+
+### Free memory per instance
+
+Compute unused memory in MiB for every instance:
+
+```promql
+(instance_memory_limit_bytes - instance_memory_usage_bytes) / 1024 / 1024
+```
+
+Sum unused memory by application and process type:
+
+```promql
+sum by (app, proc) (
+  instance_memory_limit_bytes - instance_memory_usage_bytes
+) / 1024 / 1024
+```
+
+### Top CPU users
+
+Given CPU usage series like:
+
+```text
+instance_cpu_time_ns{app="lion", proc="web", rev="34d0f99", env="prod", job="cluster-manager"}
+instance_cpu_time_ns{app="elephant", proc="worker", rev="34d0f99", env="prod", job="cluster-manager"}
+instance_cpu_time_ns{app="turtle", proc="api", rev="4d3a513", env="prod", job="cluster-manager"}
+instance_cpu_time_ns{app="fox", proc="widget", rev="4d3a513", env="prod", job="cluster-manager"}
+```
+
+Get the top 3 CPU consumers by application and process type:
+
+```promql
+topk(3, sum by (app, proc) (rate(instance_cpu_time_ns[5m])))
+```
+
+Count the number of running instances per application:
+
+```promql
+count by (app) (instance_cpu_time_ns)
+```
+
+### Sampling metrics for exploration
+
+When exploring an unfamiliar metric to understand its label dimensions, sample a fixed number of time series:
+
+```promql
+limitk(10, app_foo_metric_bar)
+```
+
+Or sample approximately 10% of series in a deterministic pseudo-random way:
+
+```promql
+limit_ratio(0.1, app_foo_metric_bar)
+```
+
+## Ratio calculations
+
+### HTTP error rate fraction
+
+Divide 500-error rate by total request rate, matching on `method` while ignoring the `code` label:
+
+```promql
+method_code:http_errors:rate5m{code="500"} / ignoring(code) method:http_requests:rate5m
+```
+
+This returns the fraction of requests that resulted in a 500 error for each method:
+
+```text
+{method="get"}  0.04   # 24 / 600
+{method="post"} 0.05   # 6 / 120
+```
+
+Methods with no matching error series (such as `del`) are excluded from the result.
+
+## Histogram quantile calculations
+
+### 90th percentile request duration (classic histogram)
+
+```promql
+histogram_quantile(0.9, rate(http_request_duration_seconds_bucket[10m]))
+```
+
+### 90th percentile request duration (native histogram)
+
+```promql
+histogram_quantile(0.9, rate(http_request_duration_seconds[10m]))
+```
+
+### Aggregate 90th percentile by job (classic histogram)
+
+Include the `le` label in the `by` clause when aggregating classic histograms:
+
+```promql
+histogram_quantile(0.9, sum by (job, le) (rate(http_request_duration_seconds_bucket[10m])))
+```
+
+### Aggregate 90th percentile by job (native histogram)
+
+No `le` label needed for native histograms:
+
+```promql
+histogram_quantile(0.9, sum by (job) (rate(http_request_duration_seconds[10m])))
+```
+
+### Average request duration from a native histogram
+
+```promql
+histogram_avg(rate(http_request_duration_seconds[5m]))
+```
+
+### Fraction of requests completing within 200ms
+
+```promql
+histogram_fraction(0, 0.2, rate(http_request_duration_seconds[1h]))
+```
+
+## Predicting disk exhaustion
+
+Use `predict_linear` with a gauge metric to forecast when a disk will run out of free space, based on the trend over the past 1 hour, predicting 4 hours ahead:
+
+```promql
+predict_linear(node_filesystem_free_bytes{job="node"}[1h], 4 * 3600)
+```
+
+<Tip>
+When a `predict_linear` query is too slow to evaluate ad-hoc, pre-record the result as a recording rule so Prometheus evaluates it continuously in the background.
+</Tip>
+
+## Alerting on absent metrics
+
+Alert when a time series has been entirely absent for the past hour:
+
+```promql
+absent_over_time(up{job="myjob"}[1h])
+```
+
+Alert when a metric is currently missing:
+
+```promql
+absent(up{job="myjob"})
+```

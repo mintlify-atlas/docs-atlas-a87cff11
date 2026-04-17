@@ -1,0 +1,194 @@
+---
+title: "Prometheus Storage: Local, Remote, and Backfilling"
+description: "How Prometheus stores time series data on disk, configures retention, integrates with remote storage systems, and backfills historical data using promtool."
+---
+
+Prometheus ships with a local on-disk time series database that is highly efficient for single-node deployments, while also providing interfaces for integrating with remote storage systems when you need greater scalability or durability. Understanding how data is laid out on disk, how compaction and retention work, and how to plan capacity helps you operate Prometheus reliably at any scale.
+
+<Warning>
+  Non-POSIX compliant filesystems are not supported for Prometheus local storage — unrecoverable corruptions may result. NFS filesystems (including AWS EFS) are not supported. Even though NFS can be POSIX-compliant, most implementations are not. Always use a local filesystem for the Prometheus data directory.
+</Warning>
+
+## Local storage
+
+Prometheus's local time series database stores data in a custom, highly efficient format on local storage.
+
+### On-disk layout
+
+Ingested samples are grouped into two-hour blocks. Each block is a directory containing:
+
+- A `chunks/` subdirectory with all time series samples for that window, organized into segment files up to 512 MB each.
+- An `index` file that maps metric names and labels to time series in the chunks directory.
+- A `meta.json` metadata file.
+- `tombstones` files that record series deletions via the API (rather than removing data immediately from chunk segments).
+
+The current block for incoming samples is kept in memory and not fully persisted. It is secured against crashes by a **write-ahead log (WAL)** stored in the `wal/` directory in 128 MB segments. These files contain raw, uncompacted data and are significantly larger than regular block files. Prometheus retains a minimum of three WAL files; high-traffic servers may retain more to keep at least two hours of raw data.
+
+A Prometheus server's data directory looks like this:
+
+```
+./data
+├── 01BKGV7JBM69T2G1BGBGM6KB12
+│   └── meta.json
+├── 01BKGTZQ1SYQJTR4PB43C8PD98
+│   ├── chunks
+│   │   └── 000001
+│   ├── tombstones
+│   ├── index
+│   └── meta.json
+├── 01BKGTZQ1HHWHV8FBJXW1Y3W0K
+│   └── meta.json
+├── 01BKGV7JC0RY8A6MACW02A2PJD
+│   ├── chunks
+│   │   └── 000001
+│   ├── tombstones
+│   ├── index
+│   └── meta.json
+├── chunks_head
+│   └── 000001
+└── wal
+    ├── 000000002
+    └── checkpoint.00000001
+        └── 00000000
+```
+
+<Note>
+  Local storage is not clustered or replicated. It is not arbitrarily scalable or durable in the face of drive or node outages and should be managed like any other single-node database. Snapshots are recommended for backups; backups made without snapshots risk losing up to three hours of samples.
+</Note>
+
+### Compaction
+
+The initial two-hour blocks are eventually compacted into longer blocks in the background. Compaction creates larger blocks containing data spanning up to 10% of the retention time, or 31 days, whichever is smaller.
+
+## Operational flags
+
+Prometheus has several flags that configure local storage behavior.
+
+<AccordionGroup>
+  <Accordion title="--storage.tsdb.path">
+    Where Prometheus writes its database. Defaults to `data/`.
+  </Accordion>
+
+  <Accordion title="--storage.tsdb.retention.time">
+    How long to retain samples in storage. If neither this flag nor `--storage.tsdb.retention.size` is set, the retention time defaults to `15d`. Supported units: `y`, `w`, `d`, `h`, `m`, `s`, `ms`.
+
+    If both time and size retention policies are specified, whichever triggers first will be used. Expired block cleanup happens in the background and may take up to two hours; blocks must be fully expired before removal.
+  </Accordion>
+
+  <Accordion title="--storage.tsdb.retention.size">
+    The maximum number of bytes of storage blocks to retain. The oldest data is removed first. Defaults to `0` (disabled). Supported units: `B`, `KB`, `MB`, `GB`, `TB`, `PB`, `EB` (powers-of-2). Example: `512MB`.
+
+    Only persistent blocks are deleted to honor this limit, although WAL and m-mapped chunks count toward the total size. The minimum disk requirement is the peak space taken by the `wal/` and `chunks_head/` directories combined, which peaks every two hours.
+
+    It is recommended to set the retention size to **at most 80–85%** of your allocated Prometheus disk space. This ensures older entries are removed before disk limits are hit.
+  </Accordion>
+
+  <Accordion title="--storage.tsdb.wal-compression">
+    Enables compression of the write-ahead log. Depending on your data, you can expect the WAL size to be halved with little extra CPU load. This flag was introduced in 2.11.0 and enabled by default in 2.20.0.
+
+    Note that once enabled, downgrading Prometheus to a version below 2.11.0 requires deleting the WAL.
+  </Accordion>
+</AccordionGroup>
+
+## Capacity planning
+
+Prometheus stores an average of only 1–2 bytes per sample. Use this formula to estimate required disk space:
+
+```
+needed_disk_space = retention_time_seconds * ingested_samples_per_second * bytes_per_sample
+```
+
+To reduce ingested sample rate, you can either reduce the number of time series scraped (fewer targets or fewer series per target) or increase the scrape interval. Reducing the number of series is generally more effective due to compression of samples within a series.
+
+<Tip>
+  If your local storage becomes corrupted to the point where Prometheus will not start, back up the storage directory and restore corrupted block directories from backups. As a last resort, remove the corrupted block directories or WAL files — this means losing the data for the time range those files cover.
+</Tip>
+
+## Remote storage integrations
+
+Prometheus's local storage is limited to a single node's scalability and durability. Prometheus offers a set of interfaces for integrating with remote storage systems.
+
+Prometheus integrates with remote storage systems in four ways:
+
+<CardGroup cols={2}>
+  <Card title="Remote Write (outbound)" icon="arrow-up-right">
+    Prometheus writes samples it ingests to a remote URL using the Remote Write protocol.
+  </Card>
+  <Card title="Remote Write (inbound)" icon="arrow-down-left">
+    Prometheus receives samples from other clients via the Remote Write protocol. Enable with `--web.enable-remote-write-receiver`; the endpoint is `/api/v1/write`.
+  </Card>
+  <Card title="Remote Read (outbound)" icon="magnifying-glass">
+    Prometheus reads sample data back from a remote URL. All PromQL evaluation on raw data still happens in Prometheus itself. The endpoint is `/api/v1/read`.
+  </Card>
+  <Card title="Remote Read (inbound)" icon="database">
+    Prometheus returns sample data requested by clients in Remote Read format.
+  </Card>
+</CardGroup>
+
+Both protocols use a snappy-compressed protocol buffer encoding over HTTP. The Remote Write protocol has a [stable 1.0 specification](https://prometheus.io/docs/specs/remote_write_spec/) and an [experimental 2.0 specification](https://prometheus.io/docs/specs/remote_write_spec_2_0/), both supported by the Prometheus server.
+
+<Note>
+  On the read path, Prometheus only fetches raw series data for a set of label selectors and time ranges from the remote end. All PromQL evaluation still happens in Prometheus itself, so remote read queries have scalability limits — all necessary data must be loaded into the querying Prometheus server first.
+</Note>
+
+## Backfilling from OpenMetrics format
+
+If you want to create TSDB blocks from data in [OpenMetrics](https://openmetrics.io/) format, you can do so using backfilling with `promtool`. A typical use case is migrating metrics data from a different monitoring system.
+
+<Warning>
+  It is not safe to backfill data from the last 3 hours (the current head block), as this time range may overlap with the block Prometheus is still mutating. Native histograms and staleness markers are not supported by this procedure, as they cannot be represented in the OpenMetrics format.
+</Warning>
+
+<Steps>
+  <Step title="Convert source data to OpenMetrics format">
+    Convert your source metrics data to [OpenMetrics](https://openmetrics.io/) format. This is required as the input format for the backfilling tool.
+  </Step>
+
+  <Step title="Run promtool to create TSDB blocks">
+    Use `promtool` to write blocks to a directory. By default the output directory is `./data/`.
+
+    ```bash
+    promtool tsdb create-blocks-from openmetrics <input file> [<output directory>]
+    ```
+
+    For large datasets, use `--max-block-duration` to configure a maximum block duration and speed up backfilling:
+
+    ```bash
+    promtool tsdb create-blocks-from openmetrics --max-block-duration=2d metrics.om ./data/
+    ```
+  </Step>
+
+  <Step title="Move blocks to Prometheus data directory">
+    After block creation, move the output to the Prometheus data directory (`storage.tsdb.path`). For Prometheus v2.38 and below, the flag `--storage.tsdb.allow-overlapping-blocks` must be set if there is overlap with existing blocks.
+
+    Any backfilled data is subject to the retention configured for your Prometheus server.
+  </Step>
+</Steps>
+
+<Note>
+  Using few, large blocks (via `--max-block-duration`) improves backfilling performance but has drawbacks: time-based retention must keep an entire block around if even one sample is within the retention period, and size-based retention removes an entire block even if only a minor limit overage occurred. Large block durations are not recommended for production instances.
+</Note>
+
+## Backfilling for recording rules
+
+When a new recording rule is created, no historical data exists for it. `promtool` makes it possible to create historical recording rule data.
+
+```bash
+$ promtool tsdb create-blocks-from rules \
+    --start 1617079873 \
+    --end 1617097873 \
+    --url http://mypromserver.com:9090 \
+    rules.yaml rules2.yaml
+```
+
+The recording rule files should be normal [Prometheus rules files](https://prometheus.io/docs/prometheus/latest/configuration/recording_rules/). The output is a directory of blocks with historical rule data. Move these blocks to `storage.tsdb.path`; they merge with existing blocks at the next compaction.
+
+<AccordionGroup>
+  <Accordion title="Limitations of recording rule backfilling">
+    - Running the rule backfiller multiple times with overlapping start/end times creates blocks with duplicate data each time.
+    - All rules in the recording rule files are evaluated.
+    - If `interval` is set in the recording rule file, it takes priority over the `--eval-interval` flag.
+    - Alerts are ignored even if present in the recording rule file.
+    - Rules in the same group cannot see results of previous rules — backfilling rules that refer to other rules being backfilled is not supported. As a workaround, backfill multiple times, creating dependent data first and moving it to the Prometheus server so it is accessible from the API.
+  </Accordion>
+</AccordionGroup>

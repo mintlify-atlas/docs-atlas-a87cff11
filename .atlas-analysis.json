@@ -1,0 +1,114 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "Prometheus",
+  "projectDescription": "An open-source systems monitoring and alerting toolkit that collects metrics from configured targets, evaluates rule expressions, and triggers alerts when specified conditions are observed.",
+  "theme": "aspen",
+  "primaryColor": "#e86441",
+  "lightColor": "#f4b7a8",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "getting-started"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/overview",
+              "configuration/recording-rules",
+              "configuration/alerting-rules",
+              "configuration/tls-authentication"
+            ]
+          },
+          {
+            "group": "PromQL",
+            "pages": [
+              "querying/basics",
+              "querying/operators",
+              "querying/functions",
+              "querying/examples"
+            ]
+          },
+          {
+            "group": "Operations",
+            "pages": [
+              "storage",
+              "federation",
+              "agent-mode",
+              "service-discovery",
+              "feature-flags"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "command-line/prometheus",
+              "command-line/promtool",
+              "migration"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "HTTP API",
+            "pages": [
+              "api/overview",
+              "api/querying",
+              "api/metadata",
+              "api/management"
+            ]
+          },
+          {
+            "group": "Remote Protocols",
+            "pages": [
+              "api/remote-read",
+              "api/http-service-discovery"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Multi-dimensional time series data model with metric names and key/value labels",
+    "PromQL — a powerful functional query language for selecting and aggregating time series",
+    "Pull-based HTTP scraping model with configurable intervals",
+    "Built-in TSDB with local storage and remote read/write integration",
+    "Flexible service discovery (Kubernetes, Consul, AWS, GCP, Azure, and more)",
+    "Alerting rules with Alertmanager integration for notifications",
+    "Recording rules for pre-aggregating expensive queries",
+    "Agent mode for lightweight forwarding of metrics to remote endpoints",
+    "Federation support for hierarchical and cross-service monitoring setups",
+    "Built-in expression browser and graphing UI"
+  ],
+  "publicApiSurface": [
+    "GET /api/v1/query — Instant PromQL query",
+    "GET /api/v1/query_range — Range PromQL query",
+    "GET /api/v1/series — Series metadata",
+    "GET /api/v1/labels — Label names",
+    "GET /api/v1/label/<name>/values — Label values",
+    "GET /api/v1/targets — Scrape targets",
+    "GET /api/v1/rules — Alerting and recording rules",
+    "GET /api/v1/alerts — Active alerts",
+    "POST /api/v1/write — Remote write receiver",
+    "GET /api/v1/read — Remote read",
+    "GET /-/healthy — Health check",
+    "GET /-/ready — Readiness check",
+    "POST /-/reload — Configuration reload",
+    "POST /-/quit — Graceful shutdown",
+    "GET /api/v1/openapi.yaml — OpenAPI specification",
+    "prometheus CLI — Monitoring server binary",
+    "promtool CLI — Configuration and rule validation tool"
+  ]
+}

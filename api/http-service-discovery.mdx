@@ -1,0 +1,153 @@
+---
+title: "HTTP Service Discovery: API Requirements and Configuration"
+description: "Build and configure HTTP-based service discovery endpoints that Prometheus polls to dynamically update scrape targets without file system access."
+---
+
+HTTP Service Discovery (HTTP SD) is a generic mechanism that lets Prometheus discover scrape targets by polling an HTTP endpoint that returns a JSON list of target groups. It complements the built-in service discovery integrations and provides a straightforward integration point for custom inventory systems, CMDBs, or any platform that can serve an HTTP response — without requiring access to the Prometheus host's file system.
+
+## HTTP SD vs file-based SD
+
+Prometheus offers two generic service discovery mechanisms. The table below compares them so you can choose the right one for your environment:
+
+| Item | File SD | HTTP SD |
+| ---- | ------- | ------- |
+| Event-based updates | Yes, via inotify | No |
+| Update frequency | Instant, thanks to inotify | Following `refresh_interval` |
+| Format | YAML or JSON | JSON only |
+| Transport | Local file | HTTP/HTTPS |
+| Security | File-based OS permissions | TLS, basic auth, authorization header, OAuth2 |
+
+<Tip>
+  Use File SD when your target inventory is managed by configuration management tools that write files to the Prometheus host. Use HTTP SD when targets are managed by a remote system that can expose an HTTP endpoint, or when you need network-level authentication.
+</Tip>
+
+## Requirements for HTTP SD endpoints
+
+If you are implementing an HTTP SD endpoint, you must meet the following requirements:
+
+- Respond with HTTP **200** status. Any non-200 response is treated as an error.
+- Set the `Content-Type: application/json` response header.
+- Return a UTF-8 encoded JSON body.
+- Return the **complete** list of targets on every request — there is no support for incremental updates.
+- Return an empty JSON array `[]` (not an empty body or `null`) when there are no targets to report.
+
+<Note>
+  Prometheus does not send its hostname to the SD endpoint, so the endpoint cannot determine whether a request is the first after a restart. Always return the full target list.
+</Note>
+
+### Refresh behavior
+
+Prometheus polls the endpoint at each `refresh_interval` (default: 60 seconds) by sending a `GET` request. The request includes the `X-Prometheus-Refresh-Interval-Seconds` HTTP header so the endpoint can adapt its response time if needed.
+
+### Error handling and caching
+
+Prometheus caches the last successful target list. If a refresh request fails (non-200 response or network error), Prometheus keeps using the cached list until the next successful refresh. The target list is **not** persisted across Prometheus restarts.
+
+Two metrics track SD health:
+
+- `prometheus_sd_refresh_failures_total` — counts refresh failures.
+- `prometheus_sd_refresh_duration_seconds` — tracks refresh attempt duration.
+
+Both metrics are removed when the underlying scrape job disappears on configuration reload.
+
+<Warning>
+  The URL of an HTTP SD endpoint is not treated as a secret. Do not embed API keys or credentials in the URL itself. Use the supported authentication mechanisms (`basic_auth`, `authorization`, `tls_config`, `oauth2`) instead.
+</Warning>
+
+## Response format
+
+The endpoint must return a JSON array of target group objects. Each object has a `targets` array of host strings and an optional `labels` map:
+
+```json
+[
+  {
+    "targets": [ "<host>", ... ],
+    "labels": {
+      "<labelname>": "<labelvalue>",
+      ...
+    }
+  },
+  ...
+]
+```
+
+Target lists are unordered. Labels defined here are applied to targets during the relabeling phase. Each target also receives the meta label `__meta_url` whose value is the SD endpoint URL.
+
+### Example response
+
+```json
+[
+    {
+        "targets": ["10.0.10.2:9100", "10.0.10.3:9100", "10.0.10.4:9100", "10.0.10.5:9100"],
+        "labels": {
+            "__meta_datacenter": "london",
+            "__meta_prometheus_job": "node"
+        }
+    },
+    {
+        "targets": ["10.0.40.2:9100", "10.0.40.3:9100"],
+        "labels": {
+            "__meta_datacenter": "london",
+            "__meta_prometheus_job": "alertmanager"
+        }
+    },
+    {
+        "targets": ["10.0.40.2:9093", "10.0.40.3:9093"],
+        "labels": {
+            "__meta_datacenter": "newyork",
+            "__meta_prometheus_job": "alertmanager"
+        }
+    }
+]
+```
+
+## Configuring http_sd_configs in prometheus.yml
+
+Add `http_sd_configs` under a scrape job's configuration to point Prometheus at one or more HTTP SD endpoints:
+
+```yaml prometheus.yml
+scrape_configs:
+  - job_name: "my-service"
+    http_sd_configs:
+      - url: "https://sd.example.com/targets"
+
+        # How often to re-query the endpoint. Default: 60s
+        # [ refresh_interval: <duration> | default = 60s ]
+
+        # TLS configuration for the HTTP client.
+        # tls_config:
+        #   ca_file: /etc/prometheus/ca.crt
+        #   cert_file: /etc/prometheus/client.crt
+        #   key_file: /etc/prometheus/client.key
+
+        # HTTP Basic authentication.
+        # basic_auth:
+        #   username: prometheus
+        #   password: secret
+
+        # Bearer token authentication.
+        # authorization:
+        #   credentials: <token>
+
+        # OAuth2 authentication.
+        # oauth2:
+        #   client_id: <id>
+        #   client_secret: <secret>
+        #   token_url: https://auth.example.com/token
+```
+
+<AccordionGroup>
+  <Accordion title="url">
+    Required. The full URL that Prometheus polls to retrieve the target list. Use HTTPS for any endpoint that returns sensitive label data or that requires authentication.
+  </Accordion>
+  <Accordion title="refresh_interval">
+    How often Prometheus re-queries the endpoint. Defaults to `60s`. Unlike File SD, updates are not event-driven, so a shorter interval means faster target propagation at the cost of more requests to the endpoint.
+  </Accordion>
+  <Accordion title="tls_config, basic_auth, authorization, oauth2">
+    Standard HTTP client authentication options. These are the recommended way to secure access to the SD endpoint. The URL itself is not treated as a secret, so never embed credentials in the URL query string.
+  </Accordion>
+</AccordionGroup>
+
+## Existing integrations
+
+A list of existing HTTP SD integrations can be found on the [Integrations page](https://prometheus.io/docs/operating/integrations/#http-service-discovery) in the Prometheus documentation.
